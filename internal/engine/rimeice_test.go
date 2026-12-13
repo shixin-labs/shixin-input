@@ -268,6 +268,18 @@ func TestRimeIceOptions(t *testing.T) {
 	}
 	fresh.setASCII(false)
 	checkPunctuation(t, fresh, true)
+	// After a number, . and , commit at once (rime-ice would hold them).
+	fresh.setPunctuation(false)
+	for _, tc := range []struct{ key, want string }{{".", "."}, {",", "，"}} {
+		fresh.key('3', 0)
+		r := fresh.key(uint32(tc.key[0]), 0)
+		if string(r.Commit) != tc.want || r.Flags&ipc.ResultComposing != 0 {
+			t.Errorf("3%s: commit %q, composing %v; want %q", tc.key, r.Commit, r.Flags&ipc.ResultComposing != 0, tc.want)
+		}
+		if a := fresh.policy().Lookup(uint32(tc.key[0]), 0); a.Next() != policy.Same {
+			t.Errorf("%q after a digit predicts an unknown state", tc.key)
+		}
+	}
 	cl.key('.', policy.ControlMask)
 	// Bindings that need a composition don't make idle keys wait.
 	if a := cl.policy().Lookup(',', 0); a.Disposition() == policy.Ask {

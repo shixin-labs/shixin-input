@@ -140,6 +140,10 @@ func Compile(s Settings) (map[string][]byte, error) {
 		// rime-ice shows each candidate's pinyin as its comment for its
 		// corrector.lua, which Shixin doesn't run; Sogou shows none.
 		b.WriteString("  translator/spelling_hints: 0\n  translator/always_show_comments: false\n  translator/comment_format: []\n")
+		// After a number, . and : commit as typed (3.5, 12:30) instead of
+		// waiting for the next key, and , commits ， at once: rime-ice
+		// would hold all three pending in the preedit.
+		b.WriteString("  punctuator/digit_separators: \".:\"\n  punctuator/digit_separator_action: commit\n")
 		writeSwitches(&b, &s)
 		writeKeyBinder(&b, &s)
 		writeEditor(&b, &s)

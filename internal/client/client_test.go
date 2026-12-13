@@ -814,18 +814,23 @@ func TestAutoSpaceAfterHiddenSelectAll(t *testing.T) {
 }
 
 // TestDecimalPoint: the engine must see the digits the app inserts, or
-// librime commits 3。5 for 3.5 (punctuator digit separators).
+// librime commits 3。5 for 3.5 (punctuator digit separators). After a
+// number, , commits ， at once.
 func TestDecimalPoint(t *testing.T) {
 	h := newHarness(t, realEngine(t), nil)
 	var app strings.Builder
-	for _, k := range "3.5" {
+	seen := 0
+	for _, k := range "3.5,6" {
 		if !h.c.HandleKey(uint32(k), 0) {
 			app.WriteRune(k)
 		}
 		h.settle()
+		c := h.rec.commits()
+		app.WriteString(c[seen:])
+		seen = len(c)
 	}
-	if got := app.String() + h.rec.commits(); got != "3.5" {
-		t.Fatalf("typed 3.5, got %q", got)
+	if got := app.String(); got != "3.5，6" {
+		t.Fatalf("typed 3.5,6, got %q", got)
 	}
 }
 

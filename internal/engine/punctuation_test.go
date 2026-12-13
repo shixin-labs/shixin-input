@@ -66,9 +66,33 @@ func TestPunctuationToggleAfterDigit(t *testing.T) {
 	}
 	cl.key('3', 0)
 	cl.key('.', policy.ControlMask)
-	cl.key('.', 0)
-	if r := cl.key('5', 0); string(r.Commit) != ".5" {
+	if r := cl.key('.', 0); string(r.Commit) != "." {
 		t.Fatalf("toggle after 3 lost numeric separator history: commit %q", r.Commit)
+	}
+}
+
+// TestPunctuationAfterDigit: after a number, . commits as typed and , as
+// ， at once, both without a composition; elsewhere . is still 。.
+func TestPunctuationAfterDigit(t *testing.T) {
+	cl := dial(t, testEngine(t))
+	cl.setPunctuation(false)
+	cl.setASCII(false)
+	for _, tc := range []struct {
+		keys, want string
+	}{{"3.", "."}, {"3,", "，"}, {"3..", "。"}, {"a.", "。"}} {
+		cl.key(policy.KeyEscape, 0)
+		cl.key('x', 0) // a commit history that doesn't end in a digit
+		cl.key(' ', 0)
+		var r *ipc.Result
+		for i := 0; i < len(tc.keys); i++ {
+			if tc.keys[i] == 'a' {
+				continue // the history above
+			}
+			r = cl.key(uint32(tc.keys[i]), 0)
+		}
+		if string(r.Commit) != tc.want || r.Flags&ipc.ResultComposing != 0 {
+			t.Errorf("%q: commit %q, composing %v; want %q, idle", tc.keys, r.Commit, r.Flags&ipc.ResultComposing != 0, tc.want)
+		}
 	}
 }
 

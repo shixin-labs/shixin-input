@@ -66,8 +66,10 @@ type schemaConfig struct {
 	hotkeys    []policy.Hotkey // command-modifier bindings
 	bound      map[uint32]bool // non-command keys with bindings; never probed
 	// digitSeps are punctuator/digit_separators: after a digit, librime
-	// keeps them pending (3.5, 12:30) instead of committing 。 or ：.
+	// keeps them pending (3.5, 12:30) instead of committing 。 or ：, or
+	// with sepCommit commits them as typed.
 	digitSeps string
+	sepCommit bool
 }
 
 func readSchemaConfig(lib *rime.Lib, schema string) (*schemaConfig, error) {
@@ -112,6 +114,8 @@ func readSchemaConfig(lib *rime.Lib, schema string) (*schemaConfig, error) {
 	if sc.digitSeps, ok = cfg.String("punctuator/digit_separators"); !ok {
 		sc.digitSeps = ".:" // librime's PunctConfig default
 	}
+	action, _ := cfg.String("punctuator/digit_separator_action")
+	sc.sepCommit = action == "commit"
 
 	// ascii_composer falls back to default.yaml when the schema has no
 	// switch_key map, as librime's AsciiComposer::LoadConfig does.
@@ -321,7 +325,9 @@ func (e *Engine) buildPolicies(p *prober, schema string) (*schemaPolicies, error
 // separators, which depend on the commit history rather than the state:
 // the engine must see the digits the app inserts (PASS_NOTIFY, so 3.5
 // doesn't become 3。5), and a separator after a digit starts a composition
-// instead of committing, so the next key's policy is unknown.
+// instead of committing, so the next key's policy is unknown. With
+// digit_separator_action: commit, a separator commits either way and the
+// state stays idle.
 func afterDigits(sc *schemaConfig, c byte, a policy.Action) policy.Action {
 	if sc.digitSeps == "" {
 		return a
@@ -329,7 +335,7 @@ func afterDigits(sc *schemaConfig, c byte, a policy.Action) policy.Action {
 	switch {
 	case c >= '0' && c <= '9' && a.Disposition() == policy.Pass:
 		return policy.Act(policy.PassNotify, policy.Same)
-	case strings.IndexByte(sc.digitSeps, c) >= 0 && a.Disposition() == policy.Eat:
+	case !sc.sepCommit && strings.IndexByte(sc.digitSeps, c) >= 0 && a.Disposition() == policy.Eat:
 		return policy.Act(policy.Eat, policy.Unknown)
 	}
 	return a

@@ -21,6 +21,8 @@ translator:
   dictionary: test
   enable_user_dict: true
 punctuator:
+  digit_separators: ".:"
+  digit_separator_action: commit
   half_shape:
     ",": "，"
     ".": "。"

@@ -264,7 +264,7 @@ func TestPolicies(t *testing.T) {
 		{',', 0, eatS},   // commits ，
 		{'/', 0, eatC},   // opens a menu of choices
 		{'1', 0, notify}, // the engine tracks digits for 3.5
-		{'.', 0, eatU},   // after a digit, a pending separator
+		{'.', 0, eatS},   // after a digit, commits . at once
 		{' ', 0, caret},
 		{policy.KeyTab, 0, caret},
 		{policy.KeyReturn, 0, caret},
