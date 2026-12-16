@@ -128,7 +128,7 @@ no syscalls except a non-blocking write:
 
 | Disposition | Client action | Typical keys |
 |---|---|---|
-| `PASS` | Let the app have it. No IPC | English mode letters; arrows/Enter/F-keys when not composing; Ctrl/Cmd shortcuts when not composing |
+| `PASS` | Let the app have it. No IPC | English mode letters; arrows/Enter/F-keys when not composing; Ctrl/Cmd shortcuts when not composing; in Chinese mode, idle `/ \| ~ @ # % & * - + =` (the settings compiler removes rime-ice's mappings of these to themselves, so apps get real keys: Google Sheets opens its people menu only on a typed `@`) |
 | `PASS_NOTIFY` | Let the app have it, and send it to the engine asynchronously. A character waits for the ordering barrier, like `PASS` | Shift / Ctrl press and release (Rime's ascii_composer needs them to detect a tap-to-switch); digits in Chinese mode when not composing (the punctuator's digit separators read them from the commit history, so `3.5` doesn't become `3。5`; Shixin sets `digit_separator_action: commit`, so `.` and `:` after a number commit as typed and `,` commits `，`, all leaving the state idle) |
 | `EAT` | Return "handled" at once and send asynchronously. Apply commit/preedit/candidates when the result arrives | Letters in Chinese mode; while composing: letters, digits/space (select), Backspace, Esc, Enter, arrows, page keys; Chinese punctuation |
 | `ASK` | Send synchronously and wait up to the budget (R2) | Anything the engine can't classify for certain, e.g. a modifier combination while composing, or a custom key binding |

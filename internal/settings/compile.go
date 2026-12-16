@@ -144,6 +144,7 @@ func Compile(s Settings) (map[string][]byte, error) {
 		// waiting for the next key, and , commits ， at once: rime-ice
 		// would hold all three pending in the preedit.
 		b.WriteString("  punctuator/digit_separators: \".:\"\n  punctuator/digit_separator_action: commit\n")
+		writePunctuator(&b)
 		writeSwitches(&b, &s)
 		writeKeyBinder(&b, &s)
 		writeEditor(&b, &s)
@@ -181,6 +182,22 @@ func writeSpeller(b *bytes.Buffer, s *Settings, scheme string) {
 	// sorts patch keys lexically, so pad indices to retain their order.
 	for i, rule := range rules {
 		fmt.Fprintf(b, "  speller/algebra/@before %03d: %s\n", i, quote(rule))
+	}
+}
+
+// PassedPunct are the half-width keys rime-ice maps to themselves. Removing
+// their mappings lets librime pass them, so apps receive the real key
+// rather than text from the input method: Google Sheets opens its people
+// menu on a typed @, and others react to / or #. The text is the same.
+const PassedPunct = "/|~@#%&*-+="
+
+// The keys merge into rime-ice's map; each "/=" replaces one entry with
+// null, which removes it ("/" and "+" can't be written as path segments,
+// and a null merged without "/=" changes nothing).
+func writePunctuator(b *bytes.Buffer) {
+	b.WriteString("  punctuator/half_shape/+:\n")
+	for _, c := range PassedPunct {
+		fmt.Fprintf(b, "    %s: null\n", quote(string(c)+"/="))
 	}
 }
 

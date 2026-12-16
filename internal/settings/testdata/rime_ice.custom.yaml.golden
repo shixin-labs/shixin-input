@@ -55,6 +55,18 @@ patch:
   translator/comment_format: []
   punctuator/digit_separators: ".:"
   punctuator/digit_separator_action: commit
+  punctuator/half_shape/+:
+    //=: null
+    '|/=': null
+    ~/=: null
+    '@/=': null
+    '#/=': null
+    '%/=': null
+    '&/=': null
+    '*/=': null
+    '-/=': null
+    +/=: null
+    =/=: null
   switches:
     - {name: ascii_mode, states: [中, Ａ], reset: 1}
     - {name: ascii_punct, states: [¥, $], reset: 1}

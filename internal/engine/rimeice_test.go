@@ -280,6 +280,29 @@ func TestRimeIceOptions(t *testing.T) {
 			t.Errorf("%q after a digit predicts an unknown state", tc.key)
 		}
 	}
+	// Symbols rime-ice maps to themselves reach the app as real keys
+	// (Google Sheets opens its people menu on a typed @); others still
+	// translate, and after a word they commit it first.
+	fresh.key(policy.KeyEscape, 0)
+	for _, c := range []byte(settings.PassedPunct) {
+		var mods uint32
+		if shifted(c) {
+			mods = policy.ShiftMask
+		}
+		if d := fresh.policy().Lookup(uint32(c), mods).Disposition(); d != policy.Pass && d != policy.PassNotify {
+			t.Errorf("idle %q = %v, want passed to the app", c, d)
+		}
+		if r := fresh.key(uint32(c), mods); r.Flags&ipc.ResultHandled != 0 || len(r.Commit) != 0 {
+			t.Errorf("idle %q handled by librime: commit %q", c, r.Commit)
+		}
+	}
+	if r := fresh.key('$', policy.ShiftMask); string(r.Commit) != "¥" {
+		t.Errorf("idle $ = %q, want ¥", r.Commit)
+	}
+	fresh.typ("ceshi")
+	if r := fresh.key('#', policy.ShiftMask); string(r.Commit) != "測試" || r.Flags&ipc.ResultComposing != 0 {
+		t.Errorf("ceshi# commit %q, composing %v; want 測試 (traditional) then a passed #", r.Commit, r.Flags&ipc.ResultComposing != 0)
+	}
 	cl.key('.', policy.ControlMask)
 	// Bindings that need a composition don't make idle keys wait.
 	if a := cl.policy().Lookup(',', 0); a.Disposition() == policy.Ask {
