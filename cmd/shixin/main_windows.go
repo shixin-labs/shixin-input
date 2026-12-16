@@ -317,6 +317,10 @@ func (h *windowsHost) refresh() {
 		h.modeASCII, h.modeShown = h.display.mode.ascii, mode
 		if visible {
 			h.display.update.apply(&h.state)
+		} else if h.display.update.visible {
+			// h.state.Clear() below discards items; mark dirty so returning to
+			// this foreground window re-applies the active candidate list.
+			h.display.update.dirty = true
 		}
 		h.mu.Unlock()
 		if visible {

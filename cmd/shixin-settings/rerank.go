@@ -89,7 +89,11 @@ func (a *app) rerankGroup(c *ui.Context) {
 					pct = int(m.done * 100 / m.total)
 				}
 				ui.Text(c, fmt.Sprintf(T("s.i.rerank.downloading"), pct)).FontSize(12.5).TextColor(p.muted).FontFeatures("tnum")
-				ui.Button(c, T("s.cancel")).OnClick(func() { m.cancel() })
+				ui.Button(c, T("s.cancel")).OnClick(func() {
+					if m.cancel != nil {
+						m.cancel()
+					}
+				})
 			case m.present:
 				quiet(c, T("s.i.rerank.downloaded"), iconCheck)
 				ui.Button(c, T("s.i.rerank.remove")).OnClick(func() {

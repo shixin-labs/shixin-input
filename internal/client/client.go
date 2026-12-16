@@ -98,6 +98,7 @@ type Client struct {
 	// Main thread only.
 	ctx                   uint32
 	seq                   uint32
+	lastConn              *conn // connection used by the last sendSeq
 	app                   string
 	cur                   *policy.Policy // policy of the last applied state
 	spec                  *policy.Policy // assumed policy while results are pending; nil: unknown
@@ -247,6 +248,21 @@ func (c *Client) HandleKey(keysym, mods uint32) bool {
 	}
 	p := c.cur
 	if c.ownedFirst != 0 {
+		if mods&policy.ReleaseMask != 0 {
+			switch keysym {
+			case policy.KeyShiftL, policy.KeyShiftR:
+				c.shiftDown = false
+			case policy.KeyControlL, policy.KeyControlR:
+				c.ctrlDown = false
+			}
+			if p.Lookup(keysym, mods).Disposition() == policy.PassNotify {
+				c.stats.Notified++
+				c.sendKey(keysym, mods, ipc.KeyNotify, false)
+			} else {
+				c.stats.Passed++
+			}
+			return c.pass(keysym, mods)
+		}
 		if c.retainKey(keysym, mods) {
 			return true
 		}
@@ -487,17 +503,19 @@ type outMsg struct {
 	app   string
 }
 
-func (c *Client) post(m *outMsg) bool {
+func (c *Client) post(m *outMsg) bool { return c.postConn(m) != nil }
+
+func (c *Client) postConn(m *outMsg) *conn {
 	cn := c.conn.Load()
 	if cn == nil {
-		return false
+		return nil
 	}
 	select {
 	case cn.out <- *m:
-		return true
+		return cn
 	default:
 		cn.kill() // writer stuck: reconnect rather than ever block
-		return false
+		return nil
 	}
 }
 
@@ -529,9 +547,11 @@ func (c *Client) sendTracked(m *outMsg) bool {
 // result.
 func (c *Client) sendSeq(m *outMsg, k sentKey) bool {
 	m.key.Seq = c.seq + 1
-	if !c.post(m) {
+	cn := c.postConn(m)
+	if cn == nil {
 		return false
 	}
+	c.lastConn = cn
 	c.seq++
 	c.sent.Store(c.seq)
 	k.seq = c.seq
@@ -780,6 +800,9 @@ func (c *Client) drainOnce() {
 			c.sp.on = false
 			c.cur, c.spec = &policy.Passthrough, &policy.Passthrough
 		case evDisconnected:
+			if c.lastConn == s.cn {
+				c.arrived.Store(c.seq)
+			}
 			if c.ownedFirst != 0 && !c.secure {
 				if last != nil {
 					if c.markSeq != 0 {
@@ -1010,7 +1033,7 @@ func (c *Client) serve(cn *conn) {
 		c.opt.Logf("engine connection: %v", err)
 	}
 	c.conn.CompareAndSwap(cn, nil)
-	c.push(evDisconnected, nil)
+	c.pushConn(evDisconnected, cn)
 	// Release any barrier waiting on results that will never come.
 	c.arrived.Store(c.sent.Load())
 	c.signalArrived()
@@ -1148,6 +1171,14 @@ func (c *Client) signalArrived() {
 // push queues an event for Drain and wakes the main thread. Only the
 // connection goroutine calls it.
 func (c *Client) push(kind eventKind, r *ipc.Result) bool {
+	return c.pushEvent(kind, r, nil)
+}
+
+func (c *Client) pushConn(kind eventKind, cn *conn) bool {
+	return c.pushEvent(kind, nil, cn)
+}
+
+func (c *Client) pushEvent(kind eventKind, r *ipc.Result, cn *conn) bool {
 	t := c.tail.Load()
 	if t-c.head.Load() >= queueLen {
 		return false
@@ -1158,6 +1189,8 @@ func (c *Client) push(kind eventKind, r *ipc.Result) bool {
 	s.kind = kind
 	if kind == evMigrate {
 		s.cn = c.conn.Load()
+	} else {
+		s.cn = cn
 	}
 	if r != nil {
 		copyResult(s, r)

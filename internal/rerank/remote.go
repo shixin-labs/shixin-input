@@ -152,6 +152,17 @@ func (r *Remote) serve(c net.Conn, stop <-chan struct{}, answer func(int, uint32
 		return errNotReady
 	}
 	c.SetReadDeadline(time.Time{})
+	// Discard any frames queued before this connection so stale Context
+	// frames cannot overwrite the fresher replay below.
+	for {
+		select {
+		case b := <-r.out:
+			r.free <- b
+		default:
+			goto drained
+		}
+	}
+drained:
 	// Replay the contexts, then start taking requests.
 	r.mu.Lock()
 	var replay []byte
@@ -181,6 +192,7 @@ func (r *Remote) serve(c net.Conn, stop <-chan struct{}, answer func(int, uint32
 				_, err := c.Write(b)
 				r.free <- b
 				if err != nil {
+					c.Close()
 					werr <- err
 					return
 				}

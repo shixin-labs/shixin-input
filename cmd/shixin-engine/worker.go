@@ -149,9 +149,17 @@ func (w *worker) promote() error {
 	}
 	w.listener = l
 	e, remote := w.e, w.remote
-	// The rules may have changed while this generation waited as a standby;
-	// the watcher only sees later changes.
-	e.SetApps(liveApps(c.settings, &w.s))
+	// Live settings (per-app rules and 智能排序) may have changed while this
+	// generation waited as a standby; the watcher only sees later changes.
+	live, err := settings.Load(c.settings)
+	if err != nil {
+		live = w.s
+	}
+	e.SetApps(appModes(&live))
+	if n := strength(live.Rerank); n != 0 {
+		remote.SetStrength(n)
+	}
+	e.SetRerank(strength(live.Rerank) != 0, live.RerankShortWords)
 	go e.Serve(l)
 	go settings.Watch(c.settings, time.Second, nil, func(s settings.Settings) {
 		e.SetApps(appModes(&s))

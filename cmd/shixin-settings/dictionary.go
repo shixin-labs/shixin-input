@@ -112,6 +112,9 @@ func (a *app) importDictionary() {
 // normalized portable entries reach it: the source file may change or
 // disappear after parsing.
 func (a *app) importWords(words []dictionary.Entry) error {
+	if err := os.MkdirAll(filepath.Dir(a.path), 0o755); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(filepath.Dir(a.path), ".dictionary-import-")
 	if err != nil {
 		return err

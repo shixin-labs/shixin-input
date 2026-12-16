@@ -20,6 +20,7 @@ constexpr size_t kLargeRing = 128 << 10, kSmallRing = 16 << 10;
 static_assert(kLargeRing / 2 - 4 >= kFrameCapacity, "a maximum frame fits");
 class Transport : public std::enable_shared_from_this<Transport> {
   HWND window_;
+  SRWLOCK window_lock_ = SRWLOCK_INIT;
   bool presentation_;
   std::wstring directory_;
   HANDLE stop_ = nullptr, wake_ = nullptr, arrived_ = nullptr;
@@ -34,6 +35,7 @@ class Transport : public std::enable_shared_from_this<Transport> {
   FrameRing traces_{16 << 10};
 #endif
   void run();
+  void post_wake();
 
 public:
   Transport(HWND window, std::wstring directory, bool presentation = false);
@@ -69,6 +71,8 @@ public:
     SetEvent(wake_);
   }
   void disconnect() {
+    if (!online_.load())
+      return;
     drop_.store(true);
     SetEvent(wake_);
   }

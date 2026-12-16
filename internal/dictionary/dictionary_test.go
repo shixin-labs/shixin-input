@@ -297,3 +297,32 @@ func TestWritersRejectInvalidData(t *testing.T) {
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestRimeSnapshotPreservesCodeAndTextOrder(t *testing.T) {
+	input := strings.Join([]string{
+		"# Rime user dictionary",
+		"ping guo\tapple\tc=5 d=0.5 t=100",
+		"lv se\t绿色\tc=3 d=0.5 t=100",
+		"l\u00fc se\t绿色二\tc=2 d=0.5 t=100",
+		"NI HAO\t你好\tc=4 d=0.5 t=100",
+		"deleted\t旧词\tc=-1 d=0.5 t=100",
+	}, "\n")
+	got, err := Read(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("Read failed: %v", err)
+	}
+	want := []Entry{
+		{Text: "apple", Code: "ping guo", Count: 5},
+		{Text: "绿色", Code: "lv se", Count: 3},
+		{Text: "绿色二", Code: "lv se", Count: 2},
+		{Text: "你好", Code: "ni hao", Count: 4},
+	}
+	if len(got.Words) != len(want) {
+		t.Fatalf("got %d entries (%+v), want %d", len(got.Words), got.Words, len(want))
+	}
+	for i := range want {
+		if got.Words[i] != want[i] {
+			t.Errorf("entry %d = %+v, want %+v", i, got.Words[i], want[i])
+		}
+	}
+}

@@ -177,16 +177,25 @@ func readText(b []byte, lenient bool) ([]Entry, error) {
 			}
 			return nil, fmt.Errorf("dictionary: expected tab-separated text and full pinyin at line %d", line)
 		}
+		normCode := func(v string) string {
+			return strings.Join(strings.Fields(strings.NewReplacer("ü", "v", "u:", "v", "'", " ").Replace(strings.ToLower(v))), " ")
+		}
+		rimeSnapshot := len(parts) == 3 && strings.HasPrefix(strings.TrimSpace(parts[2]), "c=")
 		e := Entry{Text: strings.TrimSpace(parts[0]), Code: strings.TrimSpace(parts[1]), Count: 1}
-		// Sogou's plain-text exports may put pinyin before the word.
-		if asciiCode(e.Text) && !asciiCode(e.Code) {
+		if rimeSnapshot {
+			// Rime sync snapshots put code first and text second; also accept
+			// text-first lines when column 0 is not a pinyin code.
+			if asciiCode(normCode(e.Text)) {
+				e.Text, e.Code = e.Code, e.Text
+			}
+		} else if asciiCode(e.Text) && !asciiCode(e.Code) {
+			// Sogou's plain-text exports may put pinyin before the word.
 			e.Text, e.Code = e.Code, e.Text
 		}
-		e.Code = strings.Join(strings.Fields(strings.NewReplacer("ü", "v", "u:", "v", "'", " ").Replace(strings.ToLower(e.Code))), " ")
+		e.Code = normCode(e.Code)
 		if len(parts) == 3 {
-			count := parts[2]
-			// Rime sync snapshots use code, text and packed c=/d=/t= fields.
-			if strings.HasPrefix(count, "c=") {
+			count := strings.TrimSpace(parts[2])
+			if rimeSnapshot {
 				count = strings.TrimPrefix(strings.Fields(count)[0], "c=")
 				if n, err := strconv.Atoi(count); err == nil && n < 0 {
 					continue

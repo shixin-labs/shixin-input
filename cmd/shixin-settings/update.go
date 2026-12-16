@@ -192,7 +192,11 @@ func (a *app) updateGroup(c *ui.Context) {
 					pct = int(u.done * 100 / u.total)
 				}
 				ui.Text(c, fmt.Sprintf(T("s.u.downloading"), pct)).FontSize(12.5).TextColor(p.muted).FontFeatures("tnum")
-				ui.Button(c, T("s.cancel")).OnClick(func() { u.cancel() })
+				ui.Button(c, T("s.cancel")).OnClick(func() {
+					if u.cancel != nil {
+						u.cancel()
+					}
+				})
 			case updInstalling:
 				ui.Spinner(c)
 			case updFailed:

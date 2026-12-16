@@ -193,7 +193,8 @@ void RerankProcessor::OnUpdate(Context* ctx) {
     return;
   const auto& comp = ctx->composition();
   for (size_t k = comp.size(), checked = 0; k > 0 && checked < 2; checked++) {
-    if (reinterpret_cast<uintptr_t>(comp[--k].menu.get()) == slot->menu_id)
+    const auto& seg = comp[--k];
+    if (seg.menu && reinterpret_cast<uintptr_t>(seg.menu.get()) == slot->menu_id)
       return;  // paging/highlight, or a retained prefix before punctuation
   }
   slot->rated_seq = 0;

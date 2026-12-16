@@ -183,7 +183,7 @@ bool Transport::start() {
         } catch (...) {
           self->online_.store(false);
           SetEvent(self->arrived_);
-          PostMessageW(self->window_, kWake, 0, 0);
+          self->post_wake();
         }
         self.reset();
         --objects;
@@ -201,7 +201,18 @@ bool Transport::start() {
   CloseHandle(thread);
   return true;
 }
+void Transport::post_wake() {
+  AcquireSRWLockShared(&window_lock_);
+  if (window_)
+    PostMessageW(window_, kWake, 0, 0);
+  ReleaseSRWLockShared(&window_lock_);
+}
 void Transport::stop() {
+  // Detach window_ before Service::Deactivate() destroys it so the worker
+  // cannot post kWake to a destroyed or recycled HWND.
+  AcquireSRWLockExclusive(&window_lock_);
+  window_ = nullptr;
+  ReleaseSRWLockExclusive(&window_lock_);
   if (stop_)
     SetEvent(stop_);
 }
@@ -272,7 +283,7 @@ void Transport::run() {
   CoTaskMemFree(local);
   auto arrived = [&] {
     SetEvent(arrived_);
-    PostMessageW(window_, kWake, 0, 0);
+    post_wake();
   };
   // The first frame of every connection. Built once, in a temporary Frame.
   std::string initial;
@@ -479,12 +490,15 @@ void Transport::run() {
       GetOverlappedResult(pipe.value, &read, &ignored, TRUE);
     if (writing)
       GetOverlappedResult(pipe.value, &write, &ignored, TRUE);
-    // A local frame tells the apartment the connection ended.
-    const char disconnected[5] = {1, 0, 0, 0, char(kDisconnected)};
-    if (auto p = incoming_.reserve(sizeof disconnected)) {
-      std::memcpy(p, disconnected, sizeof disconnected);
-      incoming_.publish(sizeof disconnected);
-      arrived();
+    // A local frame tells the apartment the connection ended, unless the
+    // transport is already stopping.
+    if (WaitForSingleObject(stop_, 0) != WAIT_OBJECT_0) {
+      const char disconnected[5] = {1, 0, 0, 0, char(kDisconnected)};
+      if (auto p = incoming_.reserve(sizeof disconnected)) {
+        std::memcpy(p, disconnected, sizeof disconnected);
+        incoming_.publish(sizeof disconnected);
+        arrived();
+      }
     }
     if (GetTickCount64() - opened >= 2000)
       backoff = 20;

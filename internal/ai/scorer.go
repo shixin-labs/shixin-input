@@ -297,6 +297,9 @@ func (s *Scorer) score(app int, cands []Candidate, m int) (int, error) {
 		}
 		chosen[best] = true
 	}
+	for i := range n {
+		s.at[i] = s.at[i][:0]
+	}
 	// One sequence per multi-token option, sharing the context's cells;
 	// all their tokens go in one batched step (more only if it overflows).
 	seq := int32(WarmApps)
@@ -306,23 +309,66 @@ func (s *Scorer) score(app int, cands []Candidate, m int) (int, error) {
 		}
 		s.opts[i].Scored, s.opts[i].LogP = true, s.bound[i]
 		t := s.toks[i]
-		s.at[i] = s.at[i][:0]
 		if len(t) < 2 {
 			continue
 		}
-		if s.ctx.Pending()+len(t)-1 > outputs || seq == WarmApps+optionSeqs {
+		limit := min(len(t)-1, optionSeqs*16)
+		if limit > outputs {
+			// A candidate longer than one output batch is decoded in chunks on
+			// its own sequence so llama_decode never sees >outputs logits.
+			if err := s.step(n, seq); err != nil {
+				return 0, err
+			}
+			seq = WarmApps
+			s.ctx.Copy(int32(w), seq, -1, -1)
+			for off := 0; off < limit; off += outputs {
+				end := min(off+outputs, limit)
+				s.at[i] = s.at[i][:0]
+				for j := off; j < end; j++ {
+					s.at[i] = append(s.at[i], s.ctx.Add(t[j], L+int32(j), seq, true))
+				}
+				if err := s.stepChunk(i, off, seq, end == limit); err != nil {
+					return 0, err
+				}
+			}
+			continue
+		}
+		if s.ctx.Pending()+limit > outputs || seq == WarmApps+optionSeqs {
 			if err := s.step(n, seq); err != nil {
 				return 0, err
 			}
 			seq = WarmApps
 		}
 		s.ctx.Copy(int32(w), seq, -1, -1)
-		for j, tok := range t[:len(t)-1] {
+		for j, tok := range t[:limit] {
 			s.at[i] = append(s.at[i], s.ctx.Add(tok, L+int32(j), seq, true))
 		}
 		seq++
 	}
 	return n, s.step(n, seq)
+}
+
+// stepChunk decodes one chunk of a long candidate on seq, releasing seq on
+// error or once the final chunk finishes.
+func (s *Scorer) stepChunk(i, off int, seq int32, release bool) error {
+	err := s.ctx.Decode()
+	at := s.at[i]
+	s.at[i] = s.at[i][:0]
+	if err == nil {
+		t := s.toks[i]
+		for j, row := range at {
+			probs := s.ctx.Probs(row)
+			if probs == nil {
+				err = errors.New("ai: no probabilities from the GPU")
+				break
+			}
+			s.opts[i].LogP += math.Log(float64(max(probs[t[off+j+1]], 1e-38)))
+		}
+	}
+	if release || err != nil {
+		s.ctx.Remove(seq, -1, -1)
+	}
+	return err
 }
 
 // step decodes the pending option tokens and adds their log-probabilities
@@ -333,19 +379,20 @@ func (s *Scorer) step(n int, seqs int32) error {
 	}
 	err := s.ctx.Decode()
 	for i := range n {
-		if err != nil || len(s.at[i]) == 0 {
+		at := s.at[i]
+		s.at[i] = s.at[i][:0]
+		if err != nil || len(at) == 0 {
 			continue
 		}
 		t := s.toks[i]
-		for j, at := range s.at[i] {
-			probs := s.ctx.Probs(at)
+		for j, row := range at {
+			probs := s.ctx.Probs(row)
 			if probs == nil {
 				err = errors.New("ai: no probabilities from the GPU")
 				break
 			}
 			s.opts[i].LogP += math.Log(float64(max(probs[t[j+1]], 1e-38)))
 		}
-		s.at[i] = s.at[i][:0]
 	}
 	for q := int32(WarmApps); q < seqs; q++ {
 		s.ctx.Remove(q, -1, -1)

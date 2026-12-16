@@ -1330,7 +1330,7 @@ HRESULT Service::handle(ITfContext *c, WPARAM vk, LPARAM lp, bool up,
     release(passed_selection_);
   }
   if (sym) {
-    if (!transport_->online())
+    if (core_.connected && !recovering_ && !transport_->online())
       degraded();
     auto recover_key = [&] {
       if (!recovering_ || (mods & kRelease) || sym == 0xffe1 || sym == 0xffe2)

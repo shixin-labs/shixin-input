@@ -44,6 +44,9 @@ func (a *app) saveSourceState() {
 	if err != nil {
 		return
 	}
+	if err := os.MkdirAll(filepath.Dir(a.sourceStatePath()), 0o755); err != nil {
+		return
+	}
 	tmp := a.sourceStatePath() + ".tmp"
 	if os.WriteFile(tmp, b, 0o600) == nil {
 		os.Rename(tmp, a.sourceStatePath())

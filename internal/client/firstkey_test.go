@@ -137,3 +137,70 @@ func TestBarrierAppliesResultsArrivedDuringKey(t *testing.T) {
 		t.Fatalf("when Cmd-V reached the app, commits were %q", got)
 	}
 }
+
+func TestDisconnectClearsOrphanedPendingSeq(t *testing.T) {
+	a := &recorder{}
+	c := New(Options{Budget: 50 * time.Millisecond}, a)
+	defer c.timer.Stop()
+	cn := &conn{out: make(chan outMsg, 16)}
+	c.conn.Store(cn)
+	idle, composing := fakePolicies()
+	c.pols.Store(&map[uint16]*policy.Policy{1: idle, 2: composing})
+	c.cur, c.spec = idle, idle
+
+	// Simulate sendSeq posting to cn while serve() concurrently ran
+	// arrived.Store(sent.Load()) before sendSeq stored c.seq.
+	if !c.sendKey('n', 0, 0, true) {
+		t.Fatal("sendKey failed")
+	}
+	c.conn.Store(nil)
+	c.pushConn(evDisconnected, cn)
+	// c.arrived is still 0 (pre-increment), while c.seq is 1.
+	if !c.pending() {
+		t.Fatal("expected pending before Drain")
+	}
+	t0 := time.Now()
+	if c.HandleKey('a', 0) {
+		t.Fatal("key should pass while disconnected")
+	}
+	if d := time.Since(t0); d >= 25*time.Millisecond {
+		t.Fatalf("disconnected key stalled for %v (orphaned pending seq)", d)
+	}
+	if c.pending() {
+		t.Fatal("pending should be cleared after draining evDisconnected")
+	}
+}
+
+func TestOwnedFirstIgnoresModifierRelease(t *testing.T) {
+	a := &recorder{}
+	c := New(Options{Budget: time.Millisecond}, a)
+	defer c.timer.Stop()
+	cn := &conn{out: make(chan outMsg, 16)}
+	c.conn.Store(cn)
+	idle, composing := fakePolicies()
+	c.pols.Store(&map[uint16]*policy.Policy{1: idle, 2: composing})
+	c.cur, c.spec = idle, nil
+	// A prior pending request makes state unknown so Shift+1 is retained.
+	c.seq = 1
+	c.shiftDown = true
+	if !c.HandleKey('!', policy.ShiftMask) {
+		t.Fatal("shifted key should be retained while state is unknown")
+	}
+	if c.ownedFirst == 0 {
+		t.Fatal("expected ownedFirst to be set")
+	}
+	// Releasing Shift before the engine replies must not commit the retained
+	// character or tear down the retained composition.
+	if c.HandleKey(policy.KeyShiftL, policy.ReleaseMask) {
+		t.Fatal("Shift release should pass through")
+	}
+	if c.ownedFirst == 0 {
+		t.Fatal("Shift release cleared ownedFirst")
+	}
+	if got := a.commits(); got != "" {
+		t.Fatalf("Shift release prematurely committed %q", got)
+	}
+	if c.shiftDown {
+		t.Fatal("shiftDown was not cleared on Shift release")
+	}
+}

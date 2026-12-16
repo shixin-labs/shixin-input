@@ -44,7 +44,15 @@ func (s *Server) Serve(l net.Listener) error {
 	conns := make(chan net.Conn, 1)
 	errc := make(chan error, 1)
 	go func() {
-		defer close(conns)
+		defer func() {
+			s.mu.Lock()
+			if s.cur != nil {
+				s.cur.Close()
+				s.cur = nil
+			}
+			s.mu.Unlock()
+			close(conns)
+		}()
 		for {
 			c, err := ipc.Accept(l)
 			if err != nil {
@@ -98,6 +106,8 @@ func (s *Server) ServeConn(c net.Conn) error {
 		return err
 	}
 	in := make(chan message, 256)
+	done := make(chan struct{})
+	defer close(done)
 	rerr := make(chan error, 1)
 	go func() {
 		defer close(in)
@@ -124,7 +134,11 @@ func (s *Server) ServeConn(c net.Conn) error {
 			default:
 				continue // a newer engine's message
 			}
-			in <- m
+			select {
+			case in <- m:
+			case <-done:
+				return
+			}
 		}
 	}()
 	w := worker{s: s, c: c}

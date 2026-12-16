@@ -224,7 +224,9 @@ func (e *Engine) run(ready chan<- error) {
 	defer running.Store(false)
 	if err := e.init(); err != nil {
 		if e.lib != nil {
+			e.closeRerank()
 			e.lib.Finalize()
+			e.unmapRerank()
 		}
 		ready <- err
 		return
@@ -567,6 +569,7 @@ func (e *Engine) handleControl(r *request) {
 		}
 	case reqClosed:
 		for ctx, s := range c.sessions {
+			e.flushHeld(s)
 			e.leaveApp(c.focus[ctx], s)
 			e.destroySession(s)
 			delete(c.sessions, ctx)

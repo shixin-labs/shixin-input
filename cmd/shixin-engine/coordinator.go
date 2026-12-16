@@ -268,6 +268,7 @@ func (s *coordinator) apply(next settings.Settings) error {
 	}
 	handoff := time.Now()
 	release, _ := old.stop() // stop/kill always waits for process exit
+	s.active = nil
 	err = s.activate(standby)
 	if err != nil {
 		standby.kill()
@@ -346,10 +347,17 @@ func runCoordinator(c config, logf func(string, ...any), sig <-chan os.Signal) e
 				dir = ""
 			}
 		}
+		if err == nil && dir != "" {
+			if verr := generation.Validate(dir); verr != nil {
+				logf("saved generation invalid (%v); rebuilding", verr)
+				dir = ""
+			}
+		}
 		if err != nil {
 			dir = ""
 		}
 	}
+	reused := dir != ""
 	if dir == "" {
 		dir, err = s.build(next)
 		if err != nil {
@@ -358,6 +366,15 @@ func runCoordinator(c config, logf func(string, ...any), sig <-chan os.Signal) e
 		s.applied = next
 	}
 	s.active, err = startChild(c, dir)
+	if err != nil && reused {
+		logf("saved generation failed to start (%v); rebuilding", err)
+		dir, err = s.build(next)
+		if err != nil {
+			return err
+		}
+		s.applied = next
+		s.active, err = startChild(c, dir)
+	}
 	if err != nil {
 		return err
 	}
@@ -443,6 +460,9 @@ func runCoordinator(c config, logf func(string, ...any), sig <-chan os.Signal) e
 				err = s.apply(next)
 			}
 			r.done <- err
+			if s.active == nil {
+				return errors.New("coordinator: could not restore engine")
+			}
 		case <-tick.C:
 			next, err := settings.Load(c.settings)
 			if err != nil {
@@ -455,6 +475,9 @@ func runCoordinator(c config, logf func(string, ...any), sig <-chan os.Signal) e
 			attempted = next
 			if err := s.apply(next); err != nil {
 				logf("settings apply failed: %v", err)
+				if s.active == nil {
+					return errors.New("coordinator: could not restore engine")
+				}
 			}
 		}
 	}

@@ -150,12 +150,13 @@ func installSpacingResets() {
 	const mouseDown = 1<<1 | 1<<3 | 1<<25
 	objc.ID(objc.GetClass("NSEvent")).Send(objc.RegisterName("addGlobalMonitorForEventsMatchingMask:handler:"), uint64(mouseDown), resetBlock)
 
+	mainQueue := objc.ID(objc.GetClass("NSOperationQueue")).Send(objc.RegisterName("mainQueue"))
 	observe := func(center objc.ID, name string) {
 		block := resetBlock
 		if name == "NSWorkspaceDidActivateApplicationNotification" {
 			block = activationBlock
 		}
-		center.Send(objc.RegisterName("addObserverForName:object:queue:usingBlock:"), objc.ID(cstring(name)), objc.ID(0), objc.ID(0), block)
+		center.Send(objc.RegisterName("addObserverForName:object:queue:usingBlock:"), objc.ID(cstring(name)), objc.ID(0), mainQueue, block)
 	}
 	// The AppKit constants' values are their names.
 	ws := objc.ID(objc.GetClass("NSWorkspace")).Send(objc.RegisterName("sharedWorkspace")).Send(objc.RegisterName("notificationCenter"))

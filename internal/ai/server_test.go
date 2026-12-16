@@ -170,3 +170,37 @@ func TestWorkerNewestWins(t *testing.T) {
 		t.Errorf("contexts %+v", w.contexts)
 	}
 }
+
+func TestServeReturnsOnListenerCloseWithActiveConn(t *testing.T) {
+	dir, err := ipc.TempDir("sxai-close-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "ai.sock")
+	l, err := ipc.Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := &fakeModel{warm: map[int]uint32{}}
+	done := make(chan error, 1)
+	go func() { done <- NewServer(model, t.Logf).Serve(l) }()
+
+	r := rerank.NewRemote(path, rerank.StrengthStandard, t.Logf)
+	stop := make(chan struct{})
+	defer close(stop)
+	go r.Run(stop, func(int, uint32, []uint8) {})
+	until(t, r.Ready)
+
+	// Closing the listener (as SIGTERM does) must close the active engine
+	// connection and let Serve return without hanging.
+	l.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve returned %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve hung after listener close with active connection")
+	}
+}
