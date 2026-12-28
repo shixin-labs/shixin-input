@@ -145,37 +145,67 @@ func TestCandidatePositionNaN(t *testing.T) {
 	}
 }
 
-// The canvas never reaches past its screen's right or bottom edge, so a
-// second display can't take the window; the panel always fits in it.
-func TestCandidateCanvas(t *testing.T) {
+// The flyout stays strictly inside its screen's frame at a constant per-screen
+// size, and the panel offset inside it places the card at the exact position
+// chosen by candidatePosition.
+func TestCandidateWindowLayout(t *testing.T) {
 	// A 1800×1169 built-in display, and a 2560×1440 display to its right.
 	builtIn := candidateScreen{frame: candidateRect{0, 0, 1800, 1169}, work: candidateRect{57, 0, 1743, 1130}}
-	const primary = 1169
-	for _, tt := range []struct {
-		name string
-		x, y int
-		w, h int
-	}{
-		{"room for all", 100, 100, 1400, 560},
-		{"right edge", 686, 300, 1114, 560}, // Slack, caret x 698: it spanned into the 5K display
-		{"bottom", 300, 1082, 1400, 87},     // near the bottom: only 87 points left
-		{"both", 897, 1056, 903, 113},       // the failing Slack composition at 14:14
-		{"at the edge", 1799, 1168, 1, 1},   // never zero
+	second := candidateScreen{frame: candidateRect{1800, -271, 2560, 1440}, work: candidateRect{1800, -271, 2560, 1415}}
+	screens := []candidateScreen{builtIn, second}
+	const pad, canvasW, canvasH = 12, 1400, 560
+
+	// Growing the card from 1-char to 2-char/multi-char candidates near the
+	// right, bottom, or bottom-right edge must keep the flyout's bounds (and
+	// especially its size) unchanged so CAMetalLayer never resizes or masks.
+	for _, caret := range []candidateRect{
+		{1650, 500, 1, 18},  // near right edge
+		{1780, 500, 1, 18},  // flush right edge
+		{909, 105, 1, 18},   // near bottom edge (the 2026-11 Slack case)
+		{1720, 80, 1, 18},   // bottom-right corner
+		{698, 79, 1, 18},    // lower-middle right-spanning case
+		{60, 1100, 1, 18},   // top-left corner
+		{4200, 100, 1, 18},  // second display right edge
 	} {
-		w, h := candidateCanvas(tt.x, tt.y, builtIn, primary, 1400, 560)
-		if w != tt.w || h != tt.h {
-			t.Errorf("%s: canvas %dx%d, want %dx%d", tt.name, w, h, tt.w, tt.h)
+		b1, off1, si1, ok := candidateWindowLayout(caret, screens, 232, 60, canvasW, canvasH, pad)
+		if !ok {
+			t.Fatal("layout failed")
 		}
-	}
-	// The panel placed by candidatePosition always fits the canvas.
-	for _, caret := range []candidateRect{{698, 79, 1, 18}, {1700, 79, 1, 18}, {909, 105, 1, 18}, {919, 294, 1, 19}, {1790, 1100, 0, 18}} {
-		for _, size := range [][2]float64{{232, 60}, {600, 60}, {180, 400}} {
-			x, y := candidatePosition(caret, builtIn.work, size[0], size[1], primary, 12)
-			w, h := candidateCanvas(x, y, builtIn, primary, 1400, 560)
-			if float64(w) < size[0]+12 || float64(h) < size[1]+12 {
-				t.Errorf("caret %+v panel %v: canvas %dx%d too small", caret, size, w, h)
+		b2, off2, si2, ok := candidateWindowLayout(caret, screens, 420, 60, canvasW, canvasH, pad)
+		if !ok {
+			t.Fatal("second layout failed")
+		}
+		b3, _, si3, ok := candidateWindowLayout(caret, screens, 600, 260, canvasW, canvasH, pad)
+		if !ok {
+			t.Fatal("third layout failed")
+		}
+		if si1 != si2 || si1 != si3 {
+			t.Fatalf("caret %+v changed screen: %d -> %d -> %d", caret, si1, si2, si3)
+		}
+		if b1.W != b2.W || b1.H != b2.H || b1.W != b3.W || b1.H != b3.H {
+			t.Fatalf("caret %+v resized canvas on card growth: %+v -> %+v -> %+v", caret, b1, b2, b3)
+		}
+		var mask candidateSurfaceMask
+		if mask.prepareShowOrResize(true, b1, b2) || mask.prepareShowOrResize(true, b2, b3) {
+			t.Fatalf("caret %+v masked visible surface on card growth: %+v -> %+v -> %+v", caret, b1, b2, b3)
+		}
+		// Near the right edge, the second letter must shift the card left
+		// inside the existing window rather than resizing the window.
+		if caret.X >= 1650 && caret.X < 1800 {
+			if b1 != b2 {
+				t.Fatalf("caret %+v moved window near right edge: %+v -> %+v", caret, b1, b2)
+			}
+			if off2.X >= off1.X {
+				t.Fatalf("caret %+v card did not shift left inside window: off1=%+v off2=%+v", caret, off1, off2)
 			}
 		}
+	}
+
+	// Narrow screen smaller than maxW×maxH clamps canvas once to screen size.
+	narrow := []candidateScreen{{frame: candidateRect{0, 0, 1000, 480}, work: candidateRect{0, 0, 1000, 450}}}
+	b, off, _, ok := candidateWindowLayout(candidateRect{900, 100, 1, 18}, narrow, 300, 60, canvasW, canvasH, pad)
+	if !ok || b != (candidateBounds{X: 0, Y: 0, W: 1000, H: 480}) || off.X != 700 {
+		t.Fatalf("narrow layout: bounds=%+v off=%+v ok=%v", b, off, ok)
 	}
 }
 
@@ -224,14 +254,21 @@ func TestCandidateWindowStaysOnCaretDisplay(t *testing.T) {
 						continue
 					}
 					for _, p := range panels {
-						x, y := candidatePosition(caret, s.work, p[0], p[1], primary, pad)
-						w, h := candidateCanvas(x, y, s, primary, canvasW, canvasH)
-						win := candidateRect{float64(x), float64(y), float64(w), float64(h)}
+						b, off, gotSI, ok := candidateWindowLayout(caret, screens, p[0], p[1], canvasW, canvasH, pad)
+						if !ok || gotSI != si {
+							t.Fatalf("%s: caret %+v panel %v: screen %d, want %d", name, caret, p, gotSI, si)
+						}
+						win := candidateRect{float64(b.X), float64(b.Y), float64(b.W), float64(b.H)}
 						if got := owner(win, screens, primary); got != si {
 							t.Fatalf("%s: caret %+v panel %v: window %+v shown on screen %d, caret on %d", name, caret, p, win, got, si)
 						}
-						panel := candidateRect{win.X + pad, win.Y + pad, p[0], p[1]}
-						if panel.X+panel.W > win.X+win.W || panel.Y+panel.H > win.Y+win.H || owner(panel, screens, primary) != si {
+						// Zero pixels of the window may spill outside the caret's display.
+						sTop := primary - (s.frame.Y + s.frame.H)
+						if win.X < s.frame.X || win.X+win.W > s.frame.X+s.frame.W || win.Y < sTop || win.Y+win.H > sTop+s.frame.H {
+							t.Fatalf("%s: caret %+v: window %+v spilled outside screen frame %+v (top %g)", name, caret, win, s.frame, sTop)
+						}
+						panel := candidateRect{win.X + float64(off.X), win.Y + float64(off.Y), p[0], p[1]}
+						if panel.X < win.X || panel.Y < win.Y || panel.X+panel.W > win.X+win.W || panel.Y+panel.H > win.Y+win.H || owner(panel, screens, primary) != si {
 							t.Fatalf("%s: caret %+v: panel %+v outside its window %+v or screen", name, caret, panel, win)
 						}
 					}

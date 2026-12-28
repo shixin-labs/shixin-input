@@ -19,10 +19,11 @@ import (
 
 // The candidate window (DESIGN §3.6) is a flyout created once at startup
 // and only moved, shown and hidden afterwards. It is transparent; the panel
-// is drawn at its top-left corner, with scrolling when its content exceeds
-// the screen or flyout bounds. Clicks on the
-// transparent part reach the window below. The panel is the same view the
-// settings app previews skins with (internal/ui/candview).
+// is placed inside the canvas at the card offset computed by
+// candidateWindowLayout, with scrolling when its content exceeds the screen
+// or flyout bounds. Clicks on the transparent part reach the window below.
+// The panel is the same view the settings app previews skins with
+// (internal/ui/candview).
 const (
 	candWindowW = 1400 // ten long candidates at the largest font size
 	candWindowH = 560  // ten vertical rows at the largest font size
@@ -142,7 +143,7 @@ func candView(c *ui.Context) {
 	cand.framePending = false
 	cand.defaultFont = c.Theme().Font
 	cand.locale = c.Locale()
-	c.Root().Background(ui.Transparent).Padding(shadowPad) // room for the shadow
+	c.Root().Background(ui.Transparent)
 	cand.pending.apply(&cand.state)
 	if len(cand.state.Items) == 0 {
 		if debug && cand.shown {
@@ -160,12 +161,15 @@ func candView(c *ui.Context) {
 	// look, theme, locale or display geometry changed bounds since
 	// updateCandidateWindow, queue an update to apply the bounds after this frame.
 	sizeMismatch := false
-	if cand.shown {
-		if b, _, ok := candidateWindowBounds(cand.caret.caret, cand.screens, float64(w), float64(h), candWindowW, candWindowH, shadowPad); ok && b != cand.wanted {
+	off := candidateOffset{X: shadowPad, Y: shadowPad}
+	if b, o, _, ok := candidateWindowLayout(cand.caret.caret, cand.screens, float64(w), float64(h), candWindowW, candWindowH, shadowPad); ok {
+		off = o
+		if cand.shown && b != cand.wanted {
 			sizeMismatch = b.W != cand.wanted.W || b.H != cand.wanted.H
 			queueCandidateUpdate()
 		}
 	}
+	c.Root().Padding(float32(off.Y), 0, 0, float32(off.X))
 	if !sizeMismatch && cand.mask.revealForFrame(cand.shown, true, vw, vh) {
 		maskCandidateSurface(cand.flyout, false)
 		if debug {
@@ -173,8 +177,8 @@ func candView(c *ui.Context) {
 		}
 	}
 	if debug {
-		logf("debug: candidates frame: %d items, %gx%g, view %gx%g, shown %v, masked %v, %s",
-			len(cand.state.Items), w, h, vw, vh, cand.shown, cand.mask.masked, windowState(cand.flyout))
+		logf("debug: candidates frame: %d items, %gx%g at +%d+%d, view %gx%g, shown %v, masked %v, %s",
+			len(cand.state.Items), w, h, off.X, off.Y, vw, vh, cand.shown, cand.mask.masked, windowState(cand.flyout))
 	}
 	if cand.mask.masked {
 		// Leave an unready/mismatched frame transparent (important before the

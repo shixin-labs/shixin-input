@@ -95,36 +95,55 @@ func candidatePosition(caret, work candidateRect, width, height, primaryHeight, 
 	return int(math.Floor(x - margin)), int(math.Floor(primaryHeight - y - height - margin))
 }
 
-// candidateCanvas sizes the transparent flyout placed with its top-left
-// corner at (x, y), in MyGo's top-left global points, to end at screen s's
-// right and bottom edges, at most maxW×maxH. With displays that have
-// separate Spaces, macOS shows a window spanning two displays only on the
-// one holding most of it: a full-size canvas near the bottom right of one
-// display could belong to its neighbour, and the panel in its top-left
-// corner then never showed. The panel, kept inside s's work area, always
-// fits the canvas.
-func candidateCanvas(x, y int, s candidateScreen, primaryHeight float64, maxW, maxH int) (int, int) {
-	right := s.frame.X + s.frame.W
-	bottom := primaryHeight - s.frame.Y // in top-left coordinates
-	w := min(maxW, int(math.Floor(right-float64(x))))
-	h := min(maxH, int(math.Floor(bottom-float64(y))))
-	return max(w, 1), max(h, 1)
-}
-
 // candidateBounds is a window's rectangle in MyGo's top-left global points.
 type candidateBounds struct{ X, Y, W, H int }
+
+// candidateOffset is the visible card's top-left position inside the
+// transparent flyout window, in points.
+type candidateOffset struct{ X, Y int }
+
+// candidateWindowLayout computes the candidate flyout's bounds, the visible
+// card's offset inside the transparent flyout, and the owning screen index
+// for a panel of width×height at caret.
+//
+// With displays that have separate Spaces, macOS shows a window spanning two
+// displays only on the one holding most of it. Keeping the flyout at a
+// constant per-screen size (at most maxW×maxH, clamped to s.frame) and sliding
+// its origin inward to stay strictly inside s.frame guarantees zero spillover
+// onto neighbouring displays while never resizing the NSWindow or CAMetalLayer
+// when typing additional letters grows the card near a screen edge.
+func candidateWindowLayout(caret candidateRect, screens []candidateScreen, width, height float64, maxW, maxH int, margin float64) (candidateBounds, candidateOffset, int, bool) {
+	if len(screens) == 0 {
+		return candidateBounds{}, candidateOffset{}, 0, false
+	}
+	si := candidateScreenAt(caret, screens)
+	s := screens[si]
+	primary := screens[0].frame.H
+	cardX, cardY := candidatePosition(caret, s.work, width, height, primary, margin)
+	m := int(math.Round(margin))
+	visX, visY := cardX+m, cardY+m
+
+	left := int(math.Floor(s.frame.X))
+	right := int(math.Floor(s.frame.X + s.frame.W))
+	top := int(math.Floor(primary - (s.frame.Y + s.frame.H)))
+	bottom := int(math.Floor(primary - s.frame.Y))
+
+	w := max(1, min(maxW, right-left))
+	h := max(1, min(maxH, bottom-top))
+
+	winX := min(max(cardX, left), right-w)
+	winY := min(max(cardY, top), bottom-h)
+
+	offX := max(0, min(visX-winX, max(0, w-int(math.Ceil(width)))))
+	offY := max(0, min(visY-winY, max(0, h-int(math.Ceil(height)))))
+	return candidateBounds{X: winX, Y: winY, W: w, H: h}, candidateOffset{X: offX, Y: offY}, si, true
+}
 
 // candidateWindowBounds computes the candidate flyout's bounds and owning
 // screen index for a panel of width×height at caret.
 func candidateWindowBounds(caret candidateRect, screens []candidateScreen, width, height float64, maxW, maxH int, margin float64) (candidateBounds, int, bool) {
-	if len(screens) == 0 {
-		return candidateBounds{}, 0, false
-	}
-	si := candidateScreenAt(caret, screens)
-	s := screens[si]
-	x, y := candidatePosition(caret, s.work, width, height, screens[0].frame.H, margin)
-	w, h := candidateCanvas(x, y, s, screens[0].frame.H, maxW, maxH)
-	return candidateBounds{X: x, Y: y, W: w, H: h}, si, true
+	b, _, si, ok := candidateWindowLayout(caret, screens, width, height, maxW, maxH, margin)
+	return b, si, ok
 }
 
 // candidateSurfaceMask keeps stale or wrong-size candidate frames off screen

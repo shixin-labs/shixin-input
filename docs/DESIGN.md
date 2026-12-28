@@ -230,13 +230,15 @@ are sent once per connection; results refer to them by ID.
     shown at an unusable caret. Placement never converts NaN to window
     coordinates.
   - The candidate flyout is a transparent canvas of up to 1400×560
-    points with the panel at its top-left corner, sized on each placement
-    to end at the caret screen's right and bottom edges. With displays
-    that have separate Spaces, macOS shows a window spanning two displays
-    only on the one holding most of it: a full-size canvas placed low and
-    to the right on one display belonged to its neighbour, and the panel
-    never showed. The panel, kept inside the screen's work area, always
-    fits the canvas
+    points, sized to a constant per-screen size (`min(1400, screenW) ×
+    min(560, screenH)`) and clamped strictly inside the caret screen's frame,
+    with the panel drawn at its offset inside that transparent canvas. With
+    displays that have separate Spaces, macOS shows a window spanning two
+    displays only on the one holding most of it: keeping the entire canvas
+    inside the caret's display guarantees zero spillover while ensuring
+    typing additional letters near the right or bottom edge shifts the card
+    inside the existing canvas without resizing the `NSWindow`/`CAMetalLayer`
+    or triggering a mask-and-redraw blink
     ([retrospective](retrospectives/2026-11-candidate-window.md)).
   - The window update re-checks, after its synchronous caret query, that
     candidates are still wanted, and sets its shown flag before the native
