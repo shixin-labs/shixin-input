@@ -133,13 +133,15 @@ func (s *spacer) focus(app, prev string) {
 }
 
 // tick is called for every key press: it applies a pending reset and the
-// idle timeout.
-func (s *spacer) tick() {
+// idle timeout, reporting whether either fired.
+func (s *spacer) tick() bool {
 	now := s.now()
-	if s.reset.Swap(false) || now.Sub(s.last) > spaceIdle {
+	reset := s.reset.Swap(false) || now.Sub(s.last) > spaceIdle
+	if reset {
 		s.clear()
 	}
 	s.last = now
+	return reset
 }
 
 // key handles a key that goes to the app. It returns the text to insert

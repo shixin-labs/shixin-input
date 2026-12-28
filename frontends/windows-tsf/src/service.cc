@@ -417,7 +417,8 @@ HRESULT Service::OnEndEdit(ITfContext *c, TfEditCookie ec,
     return S_OK;
   if (secure != core_.secure)
     secure_changed(secure);
-  else if (spacer_.on || recovering_ || core_.sent != core_.applied ||
+  else if (spacer_.on || core_.mention || recovering_ ||
+           core_.sent != core_.applied ||
            (ui_ && GetTickCount64() < mode_until_)) {
     // Own write sessions also notify this sink after execute() returns.
     // Ask TSF who owns the lock instead of retaining a callback marker.
@@ -443,7 +444,9 @@ HRESULT Service::OnEndEdit(ITfContext *c, TfEditCookie ec,
       // unknown edits and application commands always reset it. Verification
       // at the next boundary catches autocorrection in that same app edit.
       bool observed = passed_edit_ && !unknown && count != 0;
-      if (observed && (spacer_.on || (ui_ && GetTickCount64() < mode_until_))) {
+      if (observed &&
+          (spacer_.on || core_.mention ||
+           (ui_ && GetTickCount64() < mode_until_))) {
         // Chromium sends a text edit followed by a separate selection
         // notification for the SAME caret after Backspace. Remember its
         // position so that only that redundant notification is ignored.
@@ -467,8 +470,10 @@ HRESULT Service::OnEndEdit(ITfContext *c, TfEditCookie ec,
                               (selection ? 4 : 0) | (passed_edit_ ? 8 : 0),
                           count, spacer_.count);
       passed_edit_ = false;
-      if (changed && !observed)
+      if (changed && !observed) {
         spacer_.clear();
+        core_.clear_mention();
+      }
       if (changed && !observed)
         release(passed_selection_);
       if (changed && !observed && ui_) {
@@ -1360,13 +1365,15 @@ HRESULT Service::handle(ITfContext *c, WPARAM vk, LPARAM lp, bool up,
       // layout's shifted digit may actually be punctuation. Tracking the US
       // class would invent a boundary in an app without surrounding text.
       bool same = true;
-      if (spacer_.on && sym >= 0x20 && sym < 0x7f &&
+      if ((spacer_.on || core_.mention) && sym >= 0x20 && sym < 0x7f &&
           !(mods & (kCommand | kRelease)))
         same = matches_character(sym, vk, lp);
       if (same)
         *eaten = passed_key(sym, mods) ? TRUE : FALSE;
-      else
+      else {
         spacer_.clear();
+        core_.clear_mention();
+      }
     }
     if (composition_ && c == context_ &&
         finish_before_shortcut(sym, mods, *eaten != FALSE)) {
@@ -1379,6 +1386,7 @@ HRESULT Service::handle(ITfContext *c, WPARAM vk, LPARAM lp, bool up,
     }
   } else if (!up) {
     spacer_.clear();
+    core_.clear_mention();
   }
   return S_OK;
 }

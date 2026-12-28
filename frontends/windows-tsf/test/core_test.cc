@@ -707,12 +707,116 @@ static void stalled_engine() {
   CHECK(c.fallback(text.data(), text.size()) == 0);
   CHECK(allocations.load() == before);
 }
+static void mention_passthrough() {
+  auto c = std::make_unique<Core>();
+  setup(*c);
+  // Idle Chinese policy: letters/./_/, are Eat, '@' is Pass.
+  auto &p = c->policies[1];
+  for (uint32_t ch = 'a'; ch <= 'z'; ++ch)
+    p.printable[ch - 0x20] = Eat | 1 << 2;
+  for (uint32_t ch = 'A'; ch <= 'Z'; ++ch)
+    p.printable[ch - 0x20] = Eat | 1 << 2;
+  for (uint32_t ch = '0'; ch <= '9'; ++ch)
+    p.printable[ch - 0x20] = Notify;
+  p.printable['.' - 0x20] = Eat;
+  p.printable['_' - 0x20] = Eat;
+  p.printable[',' - 0x20] = Eat;
+  p.printable['@' - 0x20] = Pass;
+  c->policies[2].printable['@' - 0x20] = Eat | 2 << 2;
+
+  Fake h(*c);
+  const auto before = allocations.load();
+
+  // Shift + '@' + Shift up enters mention pass-through.
+  CHECK(!c->key(0xffe1, kShift, h));
+  CHECK(!c->key('@', kShift, h));
+  CHECK(!c->key(0xffe1, kRelease, h));
+  CHECK(c->mention);
+
+  // Subsequent mention/email keys pass directly without eating.
+  int sends_before = h.sends;
+  CHECK(!c->key('k', 0, h));
+  CHECK(!c->key('y', 0, h));
+  CHECK(!c->key('.', 0, h));
+  CHECK(h.sends == sends_before); // zero IPC without rerank or held Shift
+  // Uppercase/shifted mention keys pass and notify for Shift-tap safety.
+  CHECK(!c->key(0xffe1, kShift, h));
+  CHECK(!c->key('K', kShift, h));
+  CHECK(h.sends > sends_before && h.sym == 'K' && h.flags == 2);
+  CHECK(!c->key(0xffe1, kRelease, h));
+  CHECK(!c->key('1', 0, h));
+  CHECK(c->mention && c->mention_len == 5);
+
+  // Enter passes and exits mention pass-through; next letter is eaten.
+  CHECK(!c->key(0xff0d, 0, h));
+  CHECK(!c->mention);
+  CHECK(c->key('a', 0, h));
+  c->policy = 1;
+  c->known = true;
+  h.pump();
+
+  // Backspace deletes typed mention chars, then deleting '@' exits.
+  CHECK(!c->key('@', kShift, h));
+  CHECK(!c->key('x', 0, h));
+  CHECK(!c->key(0xff08, 0, h));
+  CHECK(c->mention && c->mention_len == 0);
+  CHECK(!c->key('y', 0, h));
+  CHECK(!c->key(0xff08, 0, h));
+  CHECK(!c->key(0xff08, 0, h));
+  CHECK(!c->mention);
+  CHECK(c->key('a', 0, h));
+  c->policy = 1;
+  c->known = true;
+  h.pump();
+
+  // Non-mention punctuation (',') exits and is eaten.
+  CHECK(!c->key('@', kShift, h));
+  CHECK(!c->key('k', 0, h));
+  CHECK(c->key(',', 0, h));
+  CHECK(!c->mention);
+  h.pump();
+
+  // External reset (clear_mention) and idle timeout exit pass-through.
+  CHECK(!c->key('@', kShift, h));
+  c->clear_mention();
+  CHECK(c->key('a', 0, h));
+  c->policy = 1;
+  c->known = true;
+  h.pump();
+
+  CHECK(!c->key('@', kShift, h));
+  h.tick += Core::kMentionIdle + 1;
+  CHECK(c->key('a', 0, h));
+  c->policy = 1;
+  c->known = true;
+  h.pump();
+
+  // Composing '@' does not enter mention pass-through.
+  c->policy = 2;
+  CHECK(c->key('@', kShift, h));
+  CHECK(!c->mention);
+
+  // With rerank attached (command_default == Notify), passed mention letters
+  // send Notify instead of silent Pass.
+  c->policy = 1;
+  c->known = true;
+  h.pump();
+  p.command_default = Notify;
+  p.printable['@' - 0x20] = Notify;
+  CHECK(!c->key('@', kShift, h));
+  sends_before = h.sends;
+  CHECK(!c->key('k', 0, h));
+  CHECK(h.sends == sends_before + 1 && h.sym == 'k' && h.flags == 2);
+
+  CHECK(allocations.load() == before);
+}
 int main() {
   stalled_engine();
   scopes();
   keymap();
   golden();
   decisions();
+  mention_passthrough();
   rings();
   frame_rings();
   policy_tables();

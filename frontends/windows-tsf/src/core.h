@@ -39,11 +39,31 @@ struct Core {
   bool connected = false, secure = true, known = false, migrating = false;
   uint32_t answer_seq = 0;
   bool answer_handled = false;
+  static constexpr uint64_t kMentionIdle = 30000000000ULL;
+  bool mention = false;
+  uint32_t mention_len = 0;
+  uint64_t mention_at = 0;
+  void clear_mention() {
+    mention = false;
+    mention_len = 0;
+    mention_at = 0;
+  }
+  static bool is_mention_key(uint32_t sym) {
+    return (sym >= 'a' && sym <= 'z') || (sym >= 'A' && sym <= 'Z') ||
+           (sym >= '0' && sym <= '9') || sym == '.' || sym == '_' ||
+           sym == '-' || sym == '+' || sym == '@';
+  }
+  bool idle_chinese(const Policy &p) const {
+    auto a = Disposition(p.printable['a' - 0x20] & 3);
+    auto at = Disposition(p.printable['@' - 0x20] & 3);
+    return a == Eat && (at == Pass || at == Notify);
+  }
   void reset() {
     ++cycle;
     migrating = false;
     connected = false;
     known = false;
+    clear_mention();
     installed.fill(false);
     tables.clear();
     sent = received = applied = 0;
@@ -53,6 +73,7 @@ struct Core {
     ctx = id;
     secure = password;
     known = false;
+    clear_mention();
     received = applied = sent;
   }
   bool install(std::string_view b) {
@@ -80,6 +101,8 @@ struct Core {
       policy = r.policy;
       known = true;
     }
+    if ((r.flags & (kASCII | kComposing)) || !r.commit.empty())
+      clear_mention();
     if (r.seq)
       received = r.seq;
     Completion out;
@@ -119,6 +142,7 @@ struct Core {
   bool fail(Host &h) {
     connected = false;
     known = false;
+    clear_mention();
     h.degraded();
     return false;
   }
@@ -175,12 +199,62 @@ struct Core {
   bool key(uint32_t sym, uint32_t mods, Host &h) {
     if (secure || !connected || migrating)
       return false;
-    uint64_t deadline = h.now() + kBudget;
-    if (!known && !await_known(h, deadline))
+    uint64_t now_ns = h.now();
+    uint64_t deadline = now_ns + kBudget;
+    bool modifier = sym >= 0xffe1 && sym <= 0xffe4;
+    if (mention && !(mods & kRelease) && now_ns - mention_at > kMentionIdle)
+      clear_mention();
+    if (!known && !await_known(h, deadline)) {
+      if (mention && !modifier && !(mods & kRelease)) {
+        if (!(mods & kCommand) && is_mention_key(sym)) {
+          ++mention_len;
+          mention_at = now_ns;
+        } else if (!(mods & (kCommand | kShift)) && sym == 0xff08 &&
+                   mention_len > 0) {
+          --mention_len;
+          mention_at = now_ns;
+        } else {
+          clear_mention();
+        }
+      }
       return false;
+    }
     auto a = policies[policy].lookup(tables, sym, mods);
     auto disposition = Disposition(a & 3);
-    bool modifier = sym >= 0xffe1 && sym <= 0xffe4;
+    auto apply_mention = [&](bool update) {
+      if (!mention || modifier || (mods & kRelease))
+        return;
+      const auto &p = policies[policy];
+      if ((mods & kCommand) || !idle_chinese(p)) {
+        if (update)
+          clear_mention();
+        return;
+      }
+      if (sym == 0xff08) {
+        if (update) {
+          if (!(mods & kShift) && mention_len > 0) {
+            --mention_len;
+            mention_at = now_ns;
+          } else {
+            clear_mention();
+          }
+        }
+        return;
+      }
+      if (is_mention_key(sym)) {
+        if (update) {
+          ++mention_len;
+          mention_at = now_ns;
+        }
+        if (disposition == Eat)
+          disposition =
+              Disposition(p.command_default & 3) == Notify ? Notify : Pass;
+        return;
+      }
+      if (update)
+        clear_mention();
+    };
+    apply_mention(false);
     if (disposition == Pass || disposition == Notify) {
       if (!modifier && sent > applied) {
         if (!barrier(h, deadline, true))
@@ -188,6 +262,15 @@ struct Core {
         a = policies[policy].lookup(tables, sym, mods);
         disposition = Disposition(a & 3);
       }
+    }
+    if (mention) {
+      apply_mention(true);
+    } else if (sym == '@' && !(mods & (kCommand | kRelease)) &&
+               (disposition == Pass || disposition == Notify) &&
+               idle_chinese(policies[policy])) {
+      mention = true;
+      mention_len = 0;
+      mention_at = now_ns;
     }
     if (disposition == Pass || disposition == Notify) {
       if (disposition == Pass &&

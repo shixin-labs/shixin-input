@@ -114,6 +114,8 @@ type Client struct {
 	dropZero              bool   // ignore old FocusIn results until the clear fence arrives
 	shiftDown             bool
 	ctrlDown              bool
+	atPass                bool // direct ASCII pass-through after an idle '@' in Chinese mode
+	atLen                 int  // characters typed after '@' while atPass is active
 	connected             bool
 	status                Status
 	timer                 *time.Timer
@@ -244,7 +246,9 @@ func (c *Client) HandleKey(keysym, mods uint32) bool {
 	c.Drain()
 	pending = pending || c.pending()
 	if mods&policy.ReleaseMask == 0 {
-		c.sp.tick()
+		if c.sp.tick() {
+			c.clearAtPass()
+		}
 	}
 	p := c.cur
 	if c.ownedFirst != 0 {
@@ -286,6 +290,19 @@ func (c *Client) HandleKey(keysym, mods uint32) bool {
 			if c.pending() {
 				if c.spec == nil {
 					c.stats.Timeouts++
+					if c.atPass && !isModifierKey(keysym) && mods&policy.ReleaseMask == 0 {
+						if mods&policy.CommandMask == 0 && isMentionKey(keysym) {
+							c.atLen++
+							c.stats.Passed++
+							c.sp.clear()
+							return false
+						}
+						if mods&(policy.CommandMask|policy.ShiftMask) == 0 && keysym == policy.KeyBackSpace && c.atLen > 0 {
+							c.atLen--
+						} else {
+							c.clearAtPass()
+						}
+					}
 					if c.retainKey(keysym, mods) {
 						return true
 					}
@@ -302,6 +319,9 @@ func (c *Client) HandleKey(keysym, mods uint32) bool {
 		}
 	}
 	act := p.Lookup(keysym, mods)
+	if c.atPass {
+		act = c.mentionAction(p, keysym, mods, act)
+	}
 	switch act.Disposition() {
 	case policy.PassNotify:
 		release := mods&policy.ReleaseMask != 0
@@ -317,6 +337,7 @@ func (c *Client) HandleKey(keysym, mods uint32) bool {
 			// 3.5): it needs the ordering barrier, like PASS.
 			c.barrier()
 		}
+		c.maybeEnterAtPass(keysym, mods)
 		if c.sendKey(keysym, mods, ipc.KeyNotify, false) && release &&
 			(keysym == policy.KeyShiftL || keysym == policy.KeyShiftR || keysym == policy.KeyControlL || keysym == policy.KeyControlR) {
 			// A modifier release may toggle ASCII mode. Until its reply,
@@ -395,12 +416,90 @@ func (c *Client) HandleKey(keysym, mods uint32) bool {
 
 	c.stats.Passed++
 	c.barrier()
+	c.maybeEnterAtPass(keysym, mods)
 	// ascii_composer must see keys typed while Shift is held, or it
 	// mistakes Shift+key for a Shift tap and switches modes.
 	if mods&policy.ReleaseMask == 0 && (c.shiftDown && p.Notify&policy.NotifyShift != 0 || c.ctrlDown && p.Notify&policy.NotifyControl != 0) {
 		c.sendKey(keysym, mods, ipc.KeyNotify, false)
 	}
 	return c.pass(keysym, mods)
+}
+
+// idleChinese reports whether p is an idle Chinese-mode policy where letters
+// start a composition and '@' is passed directly to the app.
+func idleChinese(p *policy.Policy) bool {
+	if p == nil {
+		return false
+	}
+	at := p.Printable['@'-0x20].Disposition()
+	return p.Printable['a'-0x20].Disposition() == policy.Eat && (at == policy.Pass || at == policy.PassNotify)
+}
+
+// isMentionKey reports whether keysym continues a direct ASCII token started
+// by an idle '@' in Chinese mode (e.g. Google Sheets @mentions, handles,
+// emails).
+func isMentionKey(keysym uint32) bool {
+	return keysym >= 'a' && keysym <= 'z' ||
+		keysym >= 'A' && keysym <= 'Z' ||
+		keysym >= '0' && keysym <= '9' ||
+		keysym == '.' || keysym == '_' || keysym == '-' || keysym == '+' || keysym == '@'
+}
+
+func isModifierKey(keysym uint32) bool {
+	return keysym == policy.KeyShiftL || keysym == policy.KeyShiftR ||
+		keysym == policy.KeyControlL || keysym == policy.KeyControlR
+}
+
+func (c *Client) clearAtPass() {
+	c.atPass = false
+	c.atLen = 0
+}
+
+// maybeEnterAtPass activates temporary direct pass-through when an idle '@'
+// reaches the app in Chinese mode, so subsequent letters filter app-native '@'
+// menus (such as Google Sheets' people chips) instead of opening a pinyin
+// composition that closes them.
+func (c *Client) maybeEnterAtPass(keysym, mods uint32) {
+	if c.atPass || keysym != '@' || mods&(policy.CommandMask|policy.ReleaseMask) != 0 {
+		return
+	}
+	if !c.composing && !c.ascii && idleChinese(c.cur) {
+		c.atPass = true
+		c.atLen = 0
+	}
+}
+
+// mentionAction keeps direct ASCII pass-through active for the token after an
+// idle '@' in Chinese mode, and exits it on delimiters, navigation,
+// non-mention punctuation, or deleting the '@'.
+func (c *Client) mentionAction(p *policy.Policy, keysym, mods uint32, act policy.Action) policy.Action {
+	if isModifierKey(keysym) || mods&policy.ReleaseMask != 0 {
+		return act
+	}
+	if mods&policy.CommandMask != 0 || c.composing || c.ascii || !idleChinese(p) {
+		c.clearAtPass()
+		return act
+	}
+	if keysym == policy.KeyBackSpace {
+		if mods&policy.ShiftMask == 0 && c.atLen > 0 {
+			c.atLen--
+		} else {
+			c.clearAtPass()
+		}
+		return act
+	}
+	if isMentionKey(keysym) {
+		c.atLen++
+		if act.Disposition() == policy.Eat {
+			if p.CommandDefault.Disposition() == policy.PassNotify {
+				return policy.Act(policy.PassNotify, policy.Same)
+			}
+			return policy.Act(policy.Pass, policy.Same)
+		}
+		return act
+	}
+	c.clearAtPass()
+	return act
 }
 
 // retainKey owns a printable key independently of the unknown state while a
@@ -564,6 +663,7 @@ func (c *Client) sendSeq(m *outMsg, k sentKey) bool {
 func (c *Client) FocusIn(app string, secure bool) {
 	c.markSeq = 0
 	c.ownedFirst, c.ownedLast, c.ownedPrefix = 0, 0, 0
+	c.clearAtPass()
 	if c.opt.PerAppContexts {
 		ctx := c.appContext(app)
 		if ctx != c.ctx {
@@ -669,6 +769,7 @@ func (c *Client) CommitComposition() {
 	c.marked = c.marked[:0]
 	c.markSeq = 0
 	c.ownedFirst, c.ownedLast, c.ownedPrefix = 0, 0, 0
+	c.clearAtPass()
 	c.composing = false
 	c.clearSeq, c.dropZero = c.seq+1, true
 	c.sendTracked(&outMsg{typ: ipc.TypeClear, key: ipc.Key{Ctx: c.ctx}})
@@ -704,6 +805,7 @@ func (c *Client) Select(i int) {
 	if c.secure {
 		return
 	}
+	c.clearAtPass()
 	c.sp.tick()
 	if c.sendTracked(&outMsg{typ: ipc.TypeSelect, key: ipc.Key{Ctx: c.ctx}, index: uint32(i)}) {
 		c.spec = nil
@@ -786,8 +888,10 @@ func (c *Client) drainOnce() {
 			// after a restart the focused app may never activate us again.
 			c.FocusIn(c.app, c.secure)
 		case evUnavailable:
+			c.clearAtPass()
 			c.cur, c.spec = &policy.Passthrough, &policy.Passthrough
 		case evMigrate:
+			c.clearAtPass()
 			// Main-thread boundary: no producer can post behind the
 			// drain marker. The reader keeps applying earlier results.
 			if s.cn != nil && c.conn.CompareAndSwap(s.cn, nil) {
@@ -824,6 +928,7 @@ func (c *Client) drainOnce() {
 			}
 			c.markSeq = 0
 			c.ownedFirst, c.ownedLast, c.ownedPrefix = 0, 0, 0
+			c.clearAtPass()
 			c.connected, c.composing = false, false
 			c.sp.on = false
 			c.cur, c.spec = &policy.Passthrough, &policy.Passthrough
@@ -959,6 +1064,9 @@ func (c *Client) applyResult(r *ipc.Result) {
 		c.syncSeq, c.syncHandled = r.Seq, r.Flags&ipc.ResultHandled != 0
 	}
 	c.composing = !c.secure && r.Flags&ipc.ResultComposing != 0
+	if ascii || c.composing || len(r.Commit) > 0 {
+		c.clearAtPass()
+	}
 	if p := c.policy(r.Policy); p != nil {
 		c.cur = p
 	}
