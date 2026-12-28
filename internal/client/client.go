@@ -837,7 +837,7 @@ func (c *Client) Drain() {
 	c.draining = true
 	for {
 		c.drainOnce()
-		if !c.redrain {
+		if !c.redrain && c.head.Load() == c.tail.Load() {
 			break
 		}
 		c.redrain = false
@@ -962,7 +962,12 @@ func (c *Client) drainOnce() {
 	}
 	st.ASCII = st.ASCII || c.secure
 	c.head.Store(t)
-	if !c.pending() {
+	// Only adopt c.cur as the speculative policy once every arrived slot up
+	// to c.arrived has been drained. A reply pushed during drainOnce can
+	// advance c.arrived to c.seq before its slot is applied; promoting c.cur
+	// early would turn a pending FocusIn's Passthrough into a known policy
+	// and let the first key after an app switch escape to the app.
+	if !c.pending() && t == c.tail.Load() {
 		c.spec = c.cur
 	}
 	if st != c.status {
@@ -1248,7 +1253,11 @@ func (c *Client) read(cn *conn) error {
 				return errors.New("client: result queue full (main thread stuck?)")
 			}
 			if res.Seq != 0 {
-				c.arrived.Store(res.Seq)
+				for cur := c.arrived.Load(); int32(res.Seq-cur) > 0; cur = c.arrived.Load() {
+					if c.arrived.CompareAndSwap(cur, res.Seq) {
+						break
+					}
+				}
 			}
 			c.signalArrived()
 		case ipc.TypeUnavailable:

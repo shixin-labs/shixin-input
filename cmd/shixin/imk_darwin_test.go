@@ -3,9 +3,42 @@ package main
 import (
 	"testing"
 
+	"github.com/ebitengine/purego/objc"
+
 	"shixin/internal/client"
 	"shixin/internal/keymap"
 )
+
+func TestStaleDeactivateAndCommitDoNotTearDownNewClient(t *testing.T) {
+	oldCore, oldClient := core, imkClient
+	core = client.New(client.Options{}, frontApplier{})
+	imkClient = 0x2000
+	t.Cleanup(func() {
+		core = oldCore
+		imkClient = oldClient
+	})
+
+	// Stale deactivateServer: from the previous app's IMK controller after
+	// activateServer: has already switched imkClient to the new app.
+	deactivateServer(0, 0, objc.ID(0x1000))
+	if imkClient != 0x2000 {
+		t.Fatalf("stale deactivateServer cleared active client: got %#x, want 0x2000", imkClient)
+	}
+
+	// Stale commitComposition: from the previous app must neither switch
+	// imkClient back nor disturb the active client.
+	commitComposition(0, 0, objc.ID(0x1000))
+	if imkClient != 0x2000 {
+		t.Fatalf("stale commitComposition changed active client: got %#x, want 0x2000", imkClient)
+	}
+
+	// commitComposition: with no active client is a safe no-op.
+	imkClient = 0
+	commitComposition(0, 0, objc.ID(0x2000))
+	if imkClient != 0 {
+		t.Fatalf("commitComposition with no client adopted %#x", imkClient)
+	}
+}
 
 func TestShortcutModifierPassesWithoutEngine(t *testing.T) {
 	old := core

@@ -146,8 +146,16 @@ func activateServer(self objc.ID, cmd objc.SEL, sender objc.ID) {
 }
 
 func deactivateServer(self objc.ID, cmd objc.SEL, sender objc.ID) {
+	stale := sender != 0 && uintptr(sender) != imkClient
 	if debug {
-		logf("debug: deactivate")
+		logf("debug: deactivate (stale: %v)", stale)
+	}
+	if stale {
+		// IMKServer uses one controller per client app, so the previous
+		// app's deactivateServer: can arrive after the new app's
+		// activateServer: (or mid-key during setMarkedText:). Never tear
+		// down the newly focused client or commit its first letter.
+		return
 	}
 	finishInput()
 }
@@ -168,10 +176,14 @@ func finishInput() {
 
 func commitComposition(self objc.ID, cmd objc.SEL, sender objc.ID) {
 	// The app ends the composition (e.g. a click elsewhere in the text).
+	stale := imkClient == 0 || (sender != 0 && uintptr(sender) != imkClient)
 	if debug {
-		logf("debug: app asked to commit the composition (inside our app call: %v)", appCalls > 0)
+		logf("debug: app asked to commit the composition (inside our app call: %v, stale: %v)", appCalls > 0, stale)
 	}
-	setClient(uintptr(sender), false)
+	if stale {
+		return
+	}
+	core.SetSecure(focusedSecureInput())
 	core.CommitComposition()
 	hideCandidates()
 	dismissModeBubble()

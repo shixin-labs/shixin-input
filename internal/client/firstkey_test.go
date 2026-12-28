@@ -204,3 +204,126 @@ func TestOwnedFirstIgnoresModifierRelease(t *testing.T) {
 		t.Fatal("shiftDown was not cleared on Shift release")
 	}
 }
+
+type candHookRecorder struct {
+	recorder
+	hook func()
+}
+
+func (r *candHookRecorder) Candidates(res *ipc.Result) {
+	r.recorder.Candidates(res)
+	if h := r.hook; h != nil {
+		r.hook = nil
+		h()
+	}
+}
+
+// Regression: when a FocusIn's trailing Clear reply arrives on the reader
+// goroutine while drainOnce() is still processing an earlier batch (such as
+// the prior context's reply or an intermediate FocusIn/Clear), c.arrived
+// reaches c.seq before the new slot is drained. drainOnce() must not promote
+// the stale Passthrough c.cur into c.spec; Drain() must continue and apply the
+// newly arrived focus policy so the first letter after an app switch is eaten.
+func TestPartialDrainDoesNotPoisonSpecWithPassthrough(t *testing.T) {
+	a := &candHookRecorder{}
+	c := New(Options{PerAppContexts: true, Budget: time.Second}, a)
+	defer c.timer.Stop()
+	cn := &conn{out: make(chan outMsg, 32)}
+	c.conn.Store(cn)
+	idle, composing := fakePolicies()
+	c.pols.Store(&map[uint16]*policy.Policy{1: idle, 2: composing})
+
+	// Establish app 1, then switch to app 2.
+	c.FocusIn("first", false)
+	for len(cn.out) > 0 {
+		<-cn.out
+	}
+	c.cur, c.spec = idle, idle
+	c.arrived.Store(c.seq)
+
+	c.FocusOut()
+	c.FocusIn("second", false)
+	var fenceSeq, trailingSeq uint32
+	for len(cn.out) > 0 {
+		m := <-cn.out
+		if m.key.Ctx == c.ctx && m.typ == ipc.TypeClear {
+			if fenceSeq == 0 {
+				fenceSeq = m.key.Seq
+			} else {
+				trailingSeq = m.key.Seq
+			}
+		}
+	}
+	if fenceSeq == 0 || trailingSeq == 0 {
+		t.Fatalf("missing focus clears: fence=%d trailing=%d", fenceSeq, trailingSeq)
+	}
+
+	// Queue the fence Clear + FocusIn(seq=0) without Policy (or an accepted
+	// empty result) so drainOnce runs Candidates while trailingSeq is still
+	// pending; inside Candidates, simulate the reader pushing trailingSeq and
+	// advancing c.arrived to c.seq before drainOnce reaches c.head.Store(t).
+	c.push(evResult, &ipc.Result{Ctx: c.ctx, Seq: fenceSeq, Policy: 1})
+	c.arrived.Store(fenceSeq)
+	c.push(evResult, &ipc.Result{Ctx: c.ctx, Seq: 0}) // Policy 0 (not installed -> c.cur stays Passthrough)
+	a.hook = func() {
+		c.push(evResult, &ipc.Result{Ctx: c.ctx, Seq: trailingSeq, Policy: 1})
+		c.arrived.Store(trailingSeq)
+	}
+
+	if !c.HandleKey('n', 0) {
+		t.Fatal("first letter after app switch escaped to app because partial Drain poisoned c.spec with Passthrough")
+	}
+	if a.hook != nil {
+		t.Fatal("reader hook never ran during drainOnce")
+	}
+	if a.preedit != "n" {
+		t.Fatalf("marked %q, want %q", a.preedit, "n")
+	}
+}
+
+// Concurrent stress test: rapid app switches interleaved with first-letter key
+// presses against a live reply goroutine must never let the first letter leak.
+func TestRapidAppSwitchFirstKeyCaptured(t *testing.T) {
+	a := &recorder{}
+	c := New(Options{PerAppContexts: true, Budget: 20 * time.Millisecond}, a)
+	defer c.timer.Stop()
+	cn := &conn{out: make(chan outMsg, 256)}
+	c.conn.Store(cn)
+	idle, composing := fakePolicies()
+	c.pols.Store(&map[uint16]*policy.Policy{1: idle, 2: composing})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for m := range cn.out {
+			if m.typ == ipc.TypeFocusOut {
+				continue
+			}
+			r := ipc.Result{Ctx: m.key.Ctx, Seq: m.key.Seq, Policy: 1}
+			if m.typ == ipc.TypeKey {
+				r.Policy = 2
+				r.Flags = ipc.ResultHandled | ipc.ResultComposing
+				r.Preedit = []byte{byte(m.key.Keysym)}
+			}
+			c.push(evResult, &r)
+			if r.Seq != 0 {
+				c.arrived.Store(r.Seq)
+			}
+			c.signalArrived()
+		}
+	}()
+
+	apps := []string{"com.google.Chrome", "com.tinyspeck.slackmacgap", "com.apple.Notes"}
+	for i := range 200 {
+		c.FocusOut()
+		c.FocusIn(apps[i%len(apps)], false)
+		if !c.HandleKey('n', 0) {
+			t.Fatalf("iteration %d: first letter after switching to %s escaped to app", i, apps[i%len(apps)])
+		}
+		if a.preedit != "n" {
+			t.Fatalf("iteration %d: marked %q, want %q", i, a.preedit, "n")
+		}
+	}
+	close(cn.out)
+	<-done
+}
