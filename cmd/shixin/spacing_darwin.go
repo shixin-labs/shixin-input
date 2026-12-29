@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -23,8 +24,16 @@ var (
 	poolPush, poolPop uintptr // objc_autoreleasePool{Push,Pop}
 	poolArgs          [1]uintptr
 
-	resetBlock, activationBlock objc.Block // kept alive: AppKit holds copies
-	distCallback                uintptr    // CFNotificationCallback for distributed notifications
+	mouseBlock, activationBlock, sleepBlock objc.Block // kept alive: AppKit holds copies
+	distCallback                            uintptr    // CFNotificationCallback for distributed notifications
+	frontTIS                                *tisAPI
+
+	secureRestoreRunner struct {
+		state    secureSourceRestore // main thread only
+		callback uintptr
+		args     [3]uintptr // immutable after startup; shared with the timer goroutine
+		timer    *time.Timer
+	}
 )
 
 // send2 is send for methods returning a two-word struct (NSRange), which
@@ -129,45 +138,127 @@ const (
 	observeSource
 )
 
+func dispatchSecureRestore() {
+	purego.SyscallN(dispatchAsyncF, secureRestoreRunner.args[:]...)
+}
+
+func scheduleSecureRestore(d time.Duration) {
+	if secureRestoreRunner.timer != nil {
+		secureRestoreRunner.timer.Reset(d)
+	}
+}
+
+func stopSecureRestoreTimer() {
+	if secureRestoreRunner.timer != nil {
+		secureRestoreRunner.timer.Stop()
+	}
+}
+
+func disarmSecureRestore() {
+	secureRestoreRunner.state.disarm()
+	stopSecureRestoreTimer()
+}
+
+func noteShixinActive() {
+	secureRestoreRunner.state.noteShixinActive()
+	stopSecureRestoreTimer()
+}
+
+// checkSecureRestore returns to 拾新 once macOS releases Secure Event Input
+// after a password-field switch to an ASCII-capable source. Main thread only;
+// no-op when disarmed.
+func checkSecureRestore(scheduleIfStillSecure time.Duration) {
+	if !secureRestoreRunner.state.isArmed() || frontTIS == nil {
+		return
+	}
+	now := time.Now()
+	restore, keepPolling := secureRestoreRunner.state.pollCheck(secureInputEnabled(), now, frontTIS.current)
+	if !restore {
+		switch {
+		case scheduleIfStillSecure > 0 && secureRestoreRunner.state.isArmed():
+			delay := scheduleIfStillSecure
+			if keepPolling && secureRestorePollInterval < delay {
+				delay = secureRestorePollInterval
+			}
+			scheduleSecureRestore(delay)
+		case keepPolling:
+			scheduleSecureRestore(secureRestorePollInterval)
+		default:
+			stopSecureRestoreTimer()
+		}
+		return
+	}
+	selected := frontTIS.trySelectID(inputMode)
+	cur := frontTIS.current()
+	stillSecure := secureInputEnabled()
+	if debug {
+		logf("debug: auto-return to %s: selected %v, current %s, secure %v", inputMode, selected, cur, stillSecure)
+	}
+	if secureRestoreRunner.state.finishRestore(selected, cur, stillSecure, now) {
+		scheduleSecureRestore(secureRestorePollInterval)
+	} else {
+		stopSecureRestoreTimer()
+	}
+}
+
 // installSpacingResets subscribes to everything that may move the caret or
 // change the text without a key reaching Shixin. Reset handlers set a flag
-// (client.ResetSpacing); an input-source switch also finishes marked text.
+// (client.ResetSpacing); an input-source switch also finishes marked text and
+// arms auto-return if macOS switched to an ASCII source for a password field.
 // Global mouse monitors need no permission; key monitors would. Main thread,
 // once.
 func installSpacingResets() {
-	resetBlock = objc.NewBlock(func(objc.Block, objc.ID) {
+	frontTIS = loadTIS()
+	cur, _ := frontTIS.currentInfo()
+	secureRestoreRunner.state.init(inputMode, cur)
+	secureRestoreRunner.callback = purego.NewCallback(func(uintptr) uintptr {
+		checkSecureRestore(0)
+		return 0
+	})
+	secureRestoreRunner.args = [3]uintptr{mainQueue, 0, secureRestoreRunner.callback}
+	secureRestoreRunner.timer = time.AfterFunc(time.Hour, dispatchSecureRestore)
+	secureRestoreRunner.timer.Stop()
+
+	mouseBlock = objc.NewBlock(func(objc.Block, objc.ID) {
 		core.ResetSpacing()
 		dismissModeBubble()
+		checkSecureRestore(secureRestoreClickDelay)
 	})
 	activationBlock = objc.NewBlock(func(objc.Block, objc.ID) {
 		core.ResetSpacing()
 		dismissModeBubble()
 		secureOwnerReset.Store(true)
+		checkSecureRestore(secureRestoreClickDelay)
+	})
+	sleepBlock = objc.NewBlock(func(objc.Block, objc.ID) {
+		core.ResetSpacing()
+		dismissModeBubble()
+		disarmSecureRestore()
 	})
 
 	// Left, right and other mouse-down anywhere: in the text, another
 	// window, a menu, the Dock. Never mouse moves.
 	const mouseDown = 1<<1 | 1<<3 | 1<<25
-	objc.ID(objc.GetClass("NSEvent")).Send(objc.RegisterName("addGlobalMonitorForEventsMatchingMask:handler:"), uint64(mouseDown), resetBlock)
+	objc.ID(objc.GetClass("NSEvent")).Send(objc.RegisterName("addGlobalMonitorForEventsMatchingMask:handler:"), uint64(mouseDown), mouseBlock)
 
-	mainQueue := objc.ID(objc.GetClass("NSOperationQueue")).Send(objc.RegisterName("mainQueue"))
-	observe := func(center objc.ID, name string) {
-		block := resetBlock
-		if name == "NSWorkspaceDidActivateApplicationNotification" {
-			block = activationBlock
-		}
-		center.Send(objc.RegisterName("addObserverForName:object:queue:usingBlock:"), objc.ID(cstring(name)), objc.ID(0), mainQueue, block)
+	opMainQueue := objc.ID(objc.GetClass("NSOperationQueue")).Send(objc.RegisterName("mainQueue"))
+	observe := func(center objc.ID, name string, block objc.Block) {
+		center.Send(objc.RegisterName("addObserverForName:object:queue:usingBlock:"), objc.ID(cstring(name)), objc.ID(0), opMainQueue, block)
 	}
 	// The AppKit constants' values are their names.
 	ws := objc.ID(objc.GetClass("NSWorkspace")).Send(objc.RegisterName("sharedWorkspace")).Send(objc.RegisterName("notificationCenter"))
 	for _, name := range []string{
 		"NSWorkspaceDidActivateApplicationNotification",
 		"NSWorkspaceActiveSpaceDidChangeNotification",
+	} {
+		observe(ws, name, activationBlock)
+	}
+	for _, name := range []string{
 		"NSWorkspaceScreensDidSleepNotification",
 		"NSWorkspaceWillSleepNotification",
 		"NSWorkspaceSessionDidResignActiveNotification",
 	} {
-		observe(ws, name)
+		observe(ws, name, sleepBlock)
 	}
 	// Distributed notifications go through CF to ask for immediate
 	// delivery: the default behavior (and the block API's) holds them while
@@ -182,17 +273,31 @@ func installSpacingResets() {
 	must(err)
 	sourceChanged, err := purego.Dlsym(carbon, "kTISNotifySelectedKeyboardInputSourceChanged")
 	must(err)
-	tis := loadTIS()
 	distCallback = purego.NewCallback(func(center, observer, name, object, info uintptr) uintptr {
 		core.ResetSpacing()
 		dismissModeBubble()
+		if observer == observeLock {
+			disarmSecureRestore()
+			return 0
+		}
 		if observer != observeSource {
 			return 0
 		}
-		if tis.current() == inputMode {
+		cur, asciiCapable := frontTIS.currentInfo()
+		if cur == inputMode {
+			secureRestoreRunner.state.sourceChanged(cur, asciiCapable, false, time.Now())
+			stopSecureRestoreTimer()
 			// macOS shows only the 拾 icon for the switch: add the mode.
 			selectModeIndicator()
 			return 0
+		}
+		if secureRestoreRunner.state.sourceChanged(cur, asciiCapable, secureInputEnabled(), time.Now()) {
+			if debug {
+				logf("debug: secure input switched source to %s; armed auto-return", cur)
+			}
+			scheduleSecureRestore(secureRestorePollInterval)
+		} else if !secureRestoreRunner.state.isArmed() {
+			stopSecureRestoreTimer()
 		}
 		// macOS 26 doesn't call deactivateServer: when another process
 		// switches the input source (TISSelectInputSource): finish the

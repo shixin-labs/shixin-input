@@ -139,6 +139,7 @@ func handleModifier(keyCode uint16, flags uint64) bool {
 var appCalls int
 
 func activateServer(self objc.ID, cmd objc.SEL, sender objc.ID) {
+	noteShixinActive()
 	setClient(uintptr(sender), true)
 	if debug {
 		logf("debug: activate")

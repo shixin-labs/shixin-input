@@ -176,16 +176,6 @@ Delete an entry when it's fixed, and mention it in the commit.
   English while it's on, and a custom password control that neither
   enables secure input nor restricts input sources isn't detected.
 
-### macOS doesn't switch back after a password field
-- **What:** in a password field macOS switches to a Roman source (U.S. or
-  ABC) itself, and Shixin never sees the keys. Leaving the field, macOS 26
-  in the VM keeps the Roman source instead of returning to 拾新. Apple's
-  own Pinyin behaves the same way there (Safari, 2026-10-26), so it isn't
-  caused by Shixin, but it hasn't been checked on a physical Mac.
-- **Fix, if real Macs do it too:** remember that the switch came from a
-  secure field and reselect 拾新 when an ordinary field of the same app
-  gets focus.
-
 ### Linux
 - **What:** the fcitx5 client still needs the spacer and must pass
   `internal/client/testdata/spacing.txt`, using surrounding text where

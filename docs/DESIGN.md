@@ -1019,6 +1019,29 @@ appear after restarting the app.
   also has no such check in activation or event handling. These examples
   do not establish that every IMK client is excluded; Shixin keeps its
   explicit guard. No reference code is copied.
+
+  **Returning after a password field:** when macOS switches the selected
+  keyboard input source from 拾新 to an ASCII-capable source
+  (`kTISPropertyInputSourceIsASCIICapable`) while
+  `IsSecureEventInputEnabled()` is on, the front remembers that ASCII
+  source on the main thread (`secureSourceRestore`) so leaving the
+  password field does not strand the user on ABC/U.S. Once
+  `IsSecureEventInputEnabled()` turns off and that same ASCII source is
+  still selected, the front reselects 拾新 via `TISSelectInputSource`
+  (releasing all CoreFoundation objects) and disarms immediately so a
+  later manual switch to ABC is never fought. Checks run immediately on
+  workspace app activation and space changes, with a single 150 ms
+  deferred check on activation or global mouse-down for delayed focus
+  release, plus a bounded 250 ms timer for up to 30 s while armed so
+  keyboard-only exits (Enter or Tab) also restore 拾新 without requesting
+  key-monitor permissions. Event-driven restore expires after 10 minutes;
+  screen lock, sleep, session resign, or any switch to a different input
+  source disarms immediately. When disarmed, no timer runs and callbacks
+  do no TIS calls or allocations. If another process leaks
+  `EnableSecureEventInput()` after leaving a password field, macOS greys
+  out non-ASCII input methods system-wide and forbids other processes
+  from clearing that lock; Shixin stays idle until the owning process
+  releases secure input.
 - **Finishing a composition:** `deactivateServer:` and `commitComposition:`
   commit the last marked text set in the app without the spaces librime
   puts between syllables: what the user typed, as Sogou does, with any

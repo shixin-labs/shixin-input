@@ -15,7 +15,7 @@ type tisAPI struct {
 	cfURLFromPath, cfStringCreate, cfDictCreate, cfArrayCount, cfArrayGet, cfStringGetCString uintptr
 	register, createList, enable, disable, selectSrc, copyCurrent, getProperty                uintptr
 	propBundleID, propInputSourceID, propEnabled, propSelectCapable                           uintptr
-	propEnableCapable                                                                         uintptr
+	propEnableCapable, propASCIICapable                                                       uintptr
 	cfBooleanGetValue                                                                         uintptr
 	cfRelease                                                                                 uintptr
 	dictKeyCallbacks, dictValueCallbacks                                                      uintptr
@@ -53,6 +53,7 @@ func loadTIS() *tisAPI {
 		propEnabled:        deref(sym(carbon, "kTISPropertyInputSourceIsEnabled")),
 		propSelectCapable:  deref(sym(carbon, "kTISPropertyInputSourceIsSelectCapable")),
 		propEnableCapable:  deref(sym(carbon, "kTISPropertyInputSourceIsEnableCapable")),
+		propASCIICapable:   deref(sym(carbon, "kTISPropertyInputSourceIsASCIICapable")),
 		cfBooleanGetValue:  sym(cf, "CFBooleanGetValue"),
 		cfRelease:          sym(cf, "CFRelease"),
 	}
@@ -65,8 +66,14 @@ func (t *tisAPI) cfstr(s string) uintptr {
 }
 
 func (t *tisAPI) gostr(cf uintptr) string {
+	if cf == 0 {
+		return ""
+	}
 	buf := make([]byte, 512)
-	purego.SyscallN(t.cfStringGetCString, cf, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0x08000100)
+	ok, _, _ := purego.SyscallN(t.cfStringGetCString, cf, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0x08000100)
+	if ok&0xff == 0 {
+		return ""
+	}
 	return string(cbytes(uintptr(unsafe.Pointer(&buf[0]))))
 }
 
@@ -83,10 +90,17 @@ func (t *tisAPI) registerBundle(path string) error {
 
 // sources returns the input sources whose property key equals value.
 func (t *tisAPI) sources(key uintptr, value string) []uintptr {
+	val := t.cfstr(value)
 	keys := [1]uintptr{key}
-	vals := [1]uintptr{t.cfstr(value)}
+	vals := [1]uintptr{val}
 	dict, _, _ := purego.SyscallN(t.cfDictCreate, 0, uintptr(unsafe.Pointer(&keys[0])), uintptr(unsafe.Pointer(&vals[0])), 1, t.dictKeyCallbacks, t.dictValueCallbacks)
 	list, _, _ := purego.SyscallN(t.createList, dict, 1)
+	if dict != 0 {
+		purego.SyscallN(t.cfRelease, dict)
+	}
+	if val != 0 {
+		purego.SyscallN(t.cfRelease, val)
+	}
 	if list == 0 {
 		return nil
 	}
@@ -149,13 +163,55 @@ func (t *tisAPI) selectID(id string) {
 	}
 }
 
-func (t *tisAPI) current() string {
+// trySelectID selects an enabled, select-capable input source by ID without
+// logging to stdout or leaking CoreFoundation objects. Main thread only.
+func (t *tisAPI) trySelectID(id string) bool {
+	val := t.cfstr(id)
+	if val == 0 {
+		return false
+	}
+	keys := [1]uintptr{t.propInputSourceID}
+	vals := [1]uintptr{val}
+	dict, _, _ := purego.SyscallN(t.cfDictCreate, 0, uintptr(unsafe.Pointer(&keys[0])), uintptr(unsafe.Pointer(&vals[0])), 1, t.dictKeyCallbacks, t.dictValueCallbacks)
+	if dict == 0 {
+		purego.SyscallN(t.cfRelease, val)
+		return false
+	}
+	list, _, _ := purego.SyscallN(t.createList, dict, 0)
+	selected := false
+	if list != 0 {
+		n, _, _ := purego.SyscallN(t.cfArrayCount, list)
+		for i := uintptr(0); i < n; i++ {
+			s, _, _ := purego.SyscallN(t.cfArrayGet, list, i)
+			if s == 0 || !t.flag(s, t.propEnabled) || !t.flag(s, t.propSelectCapable) {
+				continue
+			}
+			st, _, _ := purego.SyscallN(t.selectSrc, s)
+			if int32(st) == 0 {
+				selected = true
+				break
+			}
+		}
+		purego.SyscallN(t.cfRelease, list)
+	}
+	purego.SyscallN(t.cfRelease, dict)
+	purego.SyscallN(t.cfRelease, val)
+	return selected
+}
+
+func (t *tisAPI) currentInfo() (string, bool) {
 	s, _, _ := purego.SyscallN(t.copyCurrent)
 	if s == 0 {
-		return ""
+		return "", false
 	}
 	id := t.id(s)
+	ascii := t.flag(s, t.propASCIICapable)
 	purego.SyscallN(t.cfRelease, s)
+	return id, ascii
+}
+
+func (t *tisAPI) current() string {
+	id, _ := t.currentInfo()
 	return id
 }
 
